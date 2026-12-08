@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { CalendarClock, Phone, Plus } from 'lucide-react'
+import { CalendarClock, Mail, Phone, Plus } from 'lucide-react'
 import { dueFollowUps, getStatusCounts, recentActivity } from '../../api/contacts'
 import { StatusBadge } from '../../components/contacts/StatusBadge'
 import { ContactFormModal } from '../../components/contacts/ContactFormModal'
@@ -82,13 +82,35 @@ export default function MemberDashboard() {
           ) : (
             <ul className="divide-y divide-slate-100">
               {activity.data!.map((a) => (
-                <li key={a.id} className="flex items-center gap-3 px-5 py-3">
+                <li key={a.id} className="flex items-center gap-4 px-5 py-3">
                   <Link to={`/contacts/${a.contact_id}`} className="min-w-0 flex-1">
                     <p className="truncate text-sm font-medium text-slate-900">{a.hr_name}</p>
                     <p className="truncate text-xs text-slate-500">{a.company}</p>
                   </Link>
-                  <StatusBadge status={a.new_status} />
-                  <span className="w-16 text-right text-xs text-slate-400">{timeAgo(a.changed_at)}</span>
+                  {/* Phone + email: tap to call / email */}
+                  <div className="hidden min-w-0 flex-1 space-y-0.5 text-xs sm:block">
+                    <a href={`tel:${a.phone}`} className="flex items-center gap-1.5 text-slate-600 hover:text-brand-700">
+                      <Phone className="size-3.5 shrink-0 text-slate-400" />
+                      {a.phone}
+                    </a>
+                    {a.email ? (
+                      <a href={`mailto:${a.email}`} className="flex min-w-0 items-center gap-1.5 text-slate-600 hover:text-brand-700" title={a.email}>
+                        <Mail className="size-3.5 shrink-0 text-slate-400" />
+                        <span className="truncate">{a.email}</span>
+                      </a>
+                    ) : (
+                      <p className="flex items-center gap-1.5 text-slate-400">
+                        <Mail className="size-3.5 shrink-0" /> No email
+                      </p>
+                    )}
+                  </div>
+                  <a href={`tel:${a.phone}`} className="rounded-lg bg-brand-50 p-2 text-brand-700 hover:bg-brand-100 sm:hidden" aria-label={`Call ${a.hr_name}`}>
+                    <Phone className="size-4" />
+                  </a>
+                  <div className="flex w-36 shrink-0 flex-col items-end gap-1">
+                    <StatusBadge status={a.new_status} />
+                    <span className="text-xs whitespace-nowrap text-slate-400">{timeAgo(a.changed_at)}</span>
+                  </div>
                 </li>
               ))}
             </ul>

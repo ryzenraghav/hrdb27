@@ -265,6 +265,8 @@ export async function recentActivity(limit = 8) {
       changed_by_name: nameOf(h.changed_by),
       hr_name: c!.hr_name,
       company: c!.company,
+      phone: c!.phone,
+      email: c!.email,
     }))
 }
 
