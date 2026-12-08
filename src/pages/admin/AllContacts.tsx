@@ -1,14 +1,11 @@
-import { Card } from '../../components/ui/Card'
+import { ManageContacts } from '../../components/contacts/ManageContacts'
 import { PageHeader } from '../../components/ui/Card'
-import { EmptyState } from '../../components/ui/States'
 
 export default function AllContacts() {
   return (
     <>
-      <PageHeader title="All contacts" />
-      <Card>
-        <EmptyState title="Coming next" message="This page will be built in the next step." />
-      </Card>
+      <PageHeader title="All contacts" subtitle="Every contact in HRDB. Filter by team or member, reassign across teams, or export." />
+      <ManageContacts scope="all" />
     </>
   )
 }

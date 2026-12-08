@@ -57,7 +57,7 @@ for (let i = 0; i < 64; i++) {
   const name = `${pick(firstNames)} ${pick(lastNames)}`
   const company = companies[i % companies.length]
   const createdAt = new Date(now - (30 - (i % 30)) * day - i * 3600000).toISOString()
-  const status: Status = i % 9 === 0 ? 'Not contacted' : pick(STATUSES.slice(0, i % 23 === 0 ? 10 : 9))
+  const status: Status = i === 4 ? 'Blacklisted' : i % 9 === 0 ? 'Not contacted' : pick(STATUSES.slice(0, i % 23 === 0 ? 10 : 9))
   const id = `c-${i + 1}`
   const phone = `9${String(800000000 + i * 1234567).slice(0, 9)}`
 

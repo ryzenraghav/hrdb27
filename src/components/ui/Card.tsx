@@ -1,7 +1,9 @@
 import type { ReactNode } from 'react'
 
 export function Card({ children, className = '' }: { children: ReactNode; className?: string }) {
-  return <div className={`rounded-xl border border-slate-200 bg-white shadow-sm ${className}`}>{children}</div>
+  // Pass a bg-* class to replace the white background.
+  const bg = /(^|\s)bg-/.test(className) ? '' : 'bg-white'
+  return <div className={`rounded-xl border border-slate-200 shadow-sm ${bg} ${className}`}>{children}</div>
 }
 
 export function CardHeader({ title, subtitle, action }: { title: string; subtitle?: string; action?: ReactNode }) {

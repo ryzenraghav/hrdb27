@@ -24,7 +24,11 @@ export async function teamMemberCounts(teamId?: string): Promise<GroupedCounts[]
     .map((u) => {
       const counts = emptyCounts()
       let total = 0
-      for (const c of db.contacts) if (c.owner_id === u.id) (counts[c.status]++, total++)
+      for (const c of db.contacts) {
+        if (c.owner_id !== u.id) continue
+        counts[c.status]++
+        total++
+      }
       return { id: u.id, name: u.name + (u.role === 'ed' ? ' (ED)' : ''), total, counts }
     })
 }
@@ -37,7 +41,11 @@ export async function teamCounts(): Promise<GroupedCounts[]> {
     const counts = emptyCounts()
     let total = 0
     const ids = db.users.filter((u) => u.team_id === t.id).map((u) => u.id)
-    for (const c of db.contacts) if (ids.includes(c.owner_id)) (counts[c.status]++, total++)
+    for (const c of db.contacts) {
+      if (!ids.includes(c.owner_id)) continue
+      counts[c.status]++
+      total++
+    }
     return { id: t.id, name: t.name, total, counts }
   })
 }

@@ -16,7 +16,7 @@ export function SummaryCards({ counts, total, loading }: { counts?: StatusCounts
 
   return (
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 xl:grid-cols-7">
-      <Card className="col-span-2 bg-brand-600 p-4 text-white sm:col-span-1">
+      <Card className="col-span-2 border-brand-600 bg-brand-600 p-4 text-white sm:col-span-1">
         <p className="text-sm text-brand-100">Total contacts</p>
         <p className="mt-2 text-3xl font-semibold">{total}</p>
       </Card>
