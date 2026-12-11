@@ -1,0 +1,11 @@
+email,name,role,team
+admin.person@example.org,Admin Person,admin,
+ed.alpha@example.org,ED Alpha,ed,Team Alpha
+ed.bravo@example.org,ED Bravo,ed,Team Bravo
+ed.charlie@example.org,ED Charlie,ed,Team Charlie
+ed.delta@example.org,ED Delta,ed,Team Delta
+ed.echo@example.org,ED Echo,ed,Team Echo
+ed.foxtrot@example.org,ED Foxtrot,ed,Team Foxtrot
+member.alpha1@example.org,Member Alpha One,member,Team Alpha
+member.alpha2@example.org,Member Alpha Two,member,Team Alpha
+member.bravo1@example.org,Member Bravo One,member,Team Bravo

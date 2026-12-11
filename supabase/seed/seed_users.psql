@@ -1,0 +1,46 @@
+-- HRDB user seeding (USER_SEEDING.md). Runs app.seed_users in one transaction.
+--
+-- Usage (dry run is the default; nothing is written):
+--   psql "<database url>" -v teams_file=teams.txt -v users_file=users.csv -v actor=seed-script:XX -f supabase/seed/seed_users.psql
+-- To write, add:  -v dry_run=false
+--
+-- Files (keep them OUT of git; they contain personal data):
+--   teams_file : one team name per line (initial seed: exactly 6 teams, Q-1)
+--   users_file : CSV with the header email,name,role,team (any column order)
+-- A malformed CSV line (wrong number of fields, or a blank line in the middle)
+-- stops the load with the line number before anything is validated.
+
+\set ON_ERROR_STOP on
+\set QUIET on
+\if :{?dry_run}
+\else
+  \set dry_run true
+\endif
+\if :{?actor}
+\else
+  \set actor seed-script
+\endif
+
+BEGIN;
+
+CREATE TEMP TABLE seed_teams_raw (line_no integer GENERATED ALWAYS AS IDENTITY, name text) ON COMMIT DROP;
+CREATE TEMP TABLE seed_users_raw (
+  line_no integer GENERATED ALWAYS AS IDENTITY, c1 text, c2 text, c3 text, c4 text
+) ON COMMIT DROP;
+
+-- psql does not expand variables inside \copy, so build the commands first.
+\set copy_teams '\\copy seed_teams_raw (name) FROM ' :'teams_file' ' WITH (FORMAT csv)'
+\set copy_users '\\copy seed_users_raw (c1, c2, c3, c4) FROM ' :'users_file' ' WITH (FORMAT csv)'
+:copy_teams
+:copy_users
+
+SELECT line_no, message
+FROM app.seed_users(
+  (SELECT coalesce(array_agg(name ORDER BY line_no), '{}') FROM seed_teams_raw),
+  (SELECT coalesce(jsonb_agg(jsonb_build_array(line_no, c1, c2, c3, c4) ORDER BY line_no), '[]'::jsonb)
+   FROM seed_users_raw),
+  :'dry_run'::boolean,
+  6,
+  :'actor');
+
+COMMIT;

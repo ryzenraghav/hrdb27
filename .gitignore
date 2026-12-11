@@ -1,0 +1,38 @@
+# Secrets and local environment
+.env
+.env.*
+*.pem
+
+# Supabase CLI local state
+supabase/.temp/
+supabase/.branches/
+
+# Seed files contain personal data (USER_SEEDING.md): only the examples are tracked
+supabase/seed/*.csv
+supabase/seed/*.txt
+supabase/seed/**/*.csv
+supabase/seed/**/*.txt
+!supabase/seed/examples/
+!supabase/seed/examples/*.example.csv
+!supabase/seed/examples/*.example.txt
+
+# Database dumps and backups (BACKUP_AND_RECOVERY.md)
+*.dump
+*.backup
+*.sql.gz
+
+# PostgreSQL password files (scripts/db/set-pgpass.ps1 writes to %APPDATA%\postgresql, never here)
+pgpass.conf
+.pgpass
+*.pgpass
+
+# Live-database audit output (scripts/db/audit-live.ps1)
+audit-output/
+
+# Backend (Node.js)
+node_modules/
+dist/
+coverage/
+*.log
+# .env.* above would also hide the documented template; keep it tracked
+!.env.example

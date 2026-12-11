@@ -1,0 +1,111 @@
+/**
+ * PostgreSQL refusals -> client-safe HTTP errors, and the error handler's response bodies. No
+ * database: DatabaseError objects are built the way pg builds them.
+ */
+import pg from 'pg';
+import Fastify from 'fastify';
+import { describe, expect, it } from 'vitest';
+import { translateDbError } from '../../src/db/pgErrors.js';
+import { registerErrorHandling } from '../../src/plugins/errors.js';
+
+function dbError(code: string, message: string, extra: Partial<pg.DatabaseError> = {}): pg.DatabaseError {
+  const err = new pg.DatabaseError(message, message.length, 'error');
+  Object.assign(err, { code, severity: 'ERROR', ...extra });
+  return err;
+}
+
+describe('translateDbError', () => {
+  it('ignores anything that is not a database error', () => {
+    expect(translateDbError(new Error('boom'))).toBeNull();
+    expect(translateDbError({ code: '42501' })).toBeNull();
+    expect(translateDbError(null)).toBeNull();
+  });
+
+  it('42501 (RLS, column grant, HRDB trigger) -> 403 forbidden, without the database message', () => {
+    const e = translateDbError(dbError('42501', 'new row violates row-level security policy for table "contacts"'));
+    expect(e).toMatchObject({ statusCode: 403, code: 'forbidden' });
+    expect(e!.message).not.toMatch(/contacts|row-level|policy/);
+  });
+
+  it.each([
+    ['contacts_unique_phone', 'duplicate_contact'],
+    ['contacts_unique_email', 'duplicate_contact'],
+    ['users_email_unique', 'email_taken'],
+    ['teams_name_key', 'team_name_taken'],
+    ['teams_ed_id_key', 'ed_already_assigned'],
+    ['hr_pitch_section_title_unique', 'pitch_section_exists'],
+    ['some_future_index', 'conflict'],
+  ])('23505 on %s -> 409 %s', (constraint, code) => {
+    expect(translateDbError(dbError('23505', 'duplicate key', { constraint }))).toMatchObject({ statusCode: 409, code });
+  });
+
+  it('C7: phone and email duplicates get the SAME generic message, never the existing record', () => {
+    const detail = 'Key (regexp_replace(phone)) =(9876543210) already exists.';
+    const a = translateDbError(dbError('23505', 'duplicate key value violates unique constraint "contacts_unique_phone"', { constraint: 'contacts_unique_phone', detail }));
+    const b = translateDbError(dbError('23505', 'duplicate key value violates unique constraint "contacts_unique_email"', { constraint: 'contacts_unique_email', detail }));
+    expect(a!.message).toBe(b!.message);
+    expect(a!.message).not.toContain('9876543210');
+  });
+
+  it.each([
+    ['This team already has 14 active members. Maximum is 14 members plus 1 ED.', 409, 'team_full'],
+    ['An assigned team ED cannot be deactivated or have their role changed. Reassign the team ED first.', 409, 'ed_locked'],
+    ['A team must be assigned to an active user with the ED role.', 422, 'invalid_team_ed'],
+    ['The assigned ED user does not exist.', 422, 'invalid_team_ed'],
+  ])('P0001 "%s" -> %s %s', (message, statusCode, code) => {
+    expect(translateDbError(dbError('P0001', message))).toMatchObject({ statusCode, code });
+  });
+
+  it('an unknown P0001 message stays a 500', () => {
+    expect(translateDbError(dbError('P0001', 'something else'))).toBeNull();
+  });
+
+  it.each([
+    ['23503', 422, 'invalid_reference'],
+    ['23502', 422, 'missing_value'],
+    ['23514', 422, 'invalid_value'],
+    ['22P02', 422, 'invalid_value'],
+    ['22001', 422, 'value_too_long'],
+  ])('%s -> %s %s', (code, statusCode, errCode) => {
+    expect(translateDbError(dbError(code, 'x'))).toMatchObject({ statusCode, code: errCode });
+  });
+
+  it.each(['40001', '57014', '08006', '42P01', 'XX000'])('%s stays a 500', (code) => {
+    expect(translateDbError(dbError(code, 'x'))).toBeNull();
+  });
+});
+
+describe('error handler responses for database errors', () => {
+  async function respond(err: unknown) {
+    const app = Fastify({ logger: false });
+    registerErrorHandling(app);
+    app.get('/x', async () => {
+      throw err;
+    });
+    const res = await app.inject({ url: '/x' });
+    await app.close();
+    return res;
+  }
+
+  it('a refusal is mapped, and no database text reaches the client', async () => {
+    const res = await respond(dbError('42501', 'permission denied for table contacts', { table: 'contacts', schema: 'public' }));
+    expect(res.statusCode).toBe(403);
+    expect(res.json()).toEqual({ error: { code: 'forbidden', message: 'You do not have permission to do this' } });
+    expect(res.body).not.toMatch(/permission denied|contacts|public/);
+  });
+
+  it('a duplicate contact is a generic 409', async () => {
+    const res = await respond(dbError('23505', 'duplicate key value violates unique constraint "contacts_unique_phone"', {
+      constraint: 'contacts_unique_phone', detail: 'Key (...)=(9876543210) already exists.',
+    }));
+    expect(res.statusCode).toBe(409);
+    expect(res.json().error.code).toBe('duplicate_contact');
+    expect(res.body).not.toMatch(/9876543210|contacts_unique_phone|Key/);
+  });
+
+  it('an unmapped database error is a 500 with no details', async () => {
+    const res = await respond(dbError('XX000', 'internal: relation "secret_table" has corrupt page'));
+    expect(res.statusCode).toBe(500);
+    expect(res.json()).toEqual({ error: { code: 'internal_error', message: 'Internal server error' } });
+  });
+});

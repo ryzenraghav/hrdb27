@@ -1,0 +1,17 @@
+# SHA-256 checksums of the HRDB migration and rollback files (6 + 6).
+# Format: GNU coreutils sha256sum binary mode ("<64 hex digits> *<path>"), paths relative to the repository root.
+# Verify from the repository root:  sha256sum -c db/CHECKSUMS.sha256
+# Computed from the files on disk on 2026-12-11. The 0005/0006 values also appear in db/plans/20261211_apply_0005_0006.md.
+# A migration file must never change once applied; if a check fails, stop and investigate.
+a373311277f6b1fa619fd670693aa26e704ad90c20c1916a04df0908715c934f *db/migrations/20261210_0001_users_select_require_active.sql
+9dfcab4cdae3e4a5b30246ef9601ea3902b8b2742da8d98d89837f27af6d1f40 *db/migrations/20261210_0002_uploads_select_null_recipient.sql
+7e85a5ddc805a82ac08c40f0e88e18a933574ff9f9d3e8e1383bfe596de0f733 *db/migrations/20261210_0003_auth_sessions.sql
+de0de161079c702972dc03deadbc98d1c7067791b93ae11d32ca252108cc94f7 *db/migrations/20261211_0004_write_policies.sql
+b385a216a6fabf618557f1b8fc662b38cd91090cb33066ebec79f3ff5e1e7d12 *db/migrations/20261211_0005_contact_ownership_rules.sql
+6e7bec7043c3c2e81932b455c92c9a9907d93ff20bceac6ba8fe8b23c8a7217c *db/migrations/20261211_0006_revoke_sessions_on_deactivation.sql
+df870029c981db80d49dc8b6143f27eb47269c84ee4b385612f6ced5c3c22018 *db/rollback/20261210_0001_users_select_require_active.down.sql
+96700c60064d2df82b9f11fe58b35d8cf2309be745d488578f2d2ab03b013928 *db/rollback/20261210_0002_uploads_select_null_recipient.down.sql
+b9daf65910dfc36eb9e4da30754ab74013c6f3819fb7cb6d2193c32ef5706231 *db/rollback/20261210_0003_auth_sessions.down.sql
+94d9d9ba08fdd5095ff06bdddf049dec1b59d6d7eb7e7ec43c585c911ee80bf1 *db/rollback/20261211_0004_write_policies.down.sql
+df1171eb3b40ad4089f86617301044eb6e1a20b5ffec874a18c325f64c8d1d4f *db/rollback/20261211_0005_contact_ownership_rules.down.sql
+67d55406f68851530a92d1b255516d9dc6100eedb015c72e9d81b269ca3d27b3 *db/rollback/20261211_0006_revoke_sessions_on_deactivation.down.sql

@@ -1,0 +1,12 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": false,
+    "rootDir": "src",
+    "outDir": "dist",
+    "sourceMap": true,
+    "declaration": false
+  },
+  "files": ["src/server.ts", "src/lib/shutdown.ts", "src/types/pgpass.d.ts"],
+  "include": ["src"]
+}

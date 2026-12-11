@@ -1,0 +1,40 @@
+{
+  "name": "hrdb-backend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "HRDB backend API (FORESE, SVCE): Fastify + PostgreSQL (hrdb27) via the restricted hrdb_app role",
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "tsx watch src/server.ts",
+    "build": "tsc -p tsconfig.build.json",
+    "start": "node dist/server.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "test:unit": "vitest run test/unit",
+    "test:integration": "vitest run test/integration",
+    "test:watch": "vitest"
+  },
+  "dependencies": {
+    "@fastify/cookie": "11.1.5",
+    "@fastify/swagger": "9.10.0",
+    "@fastify/swagger-ui": "6.1.5",
+    "fastify": "5.12.8",
+    "fastify-type-provider-zod": "7.0.0",
+    "google-auth-library": "11.4.0",
+    "pg": "8.23.1",
+    "pgpass": "1.0.5",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@apidevtools/swagger-parser": "13.0.0",
+    "@types/node": "22.20.8",
+    "@types/pg": "8.23.1",
+    "pino-pretty": "13.2.0",
+    "tsx": "4.23.15",
+    "typescript": "7.0.2",
+    "vitest": "5.1.2"
+  }
+}
