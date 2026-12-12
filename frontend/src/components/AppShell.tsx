@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import { LogOut, Menu, X } from 'lucide-react'
-import { useAuth, useProfile } from '../context/AuthContext'
+import { useAuth, useCurrentUser } from '../context/AuthContext'
+import { useMyTeam } from '../hooks/useMyTeam'
+import { useToast } from './ui/Toast'
 import { ROLE_LABEL } from '../lib/constants'
-import { initials } from '../lib/format'
+import { displayName, initials } from '../lib/format'
 import { NAV } from './nav'
 
 function Logo() {
@@ -16,21 +18,44 @@ function Logo() {
 }
 
 function ProfileMenu() {
-  const profile = useProfile()
+  const me = useCurrentUser()
+  const team = useMyTeam()
+  const name = displayName(me)
   const { signOut } = useAuth()
+  const toast = useToast()
+  const [signingOut, setSigningOut] = useState(false)
+
+  // If the server could not end the session, say so and stay signed in (the session may still
+  // be alive). On success the router returns to /login.
+  async function handleSignOut() {
+    setSigningOut(true)
+    try {
+      await signOut()
+    } catch (e) {
+      toast.error(e instanceof Error ? `Could not sign out: ${e.message}` : 'Could not sign out. Please try again.')
+      setSigningOut(false)
+    }
+  }
+
   return (
     <div className="flex items-center gap-3 rounded-xl p-2">
       <div className="grid size-9 shrink-0 place-items-center rounded-full bg-brand-100 text-sm font-semibold text-brand-700">
-        {initials(profile.name)}
+        {initials(name)}
       </div>
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium text-slate-900">{profile.name}</p>
+        <p className="truncate text-sm font-medium text-slate-900">{name}</p>
         <p className="truncate text-xs text-slate-500">
-          {ROLE_LABEL[profile.role]}
-          {profile.team_name && ` · ${profile.team_name}`}
+          {ROLE_LABEL[me.role]}
+          {team.data && ` · ${team.data.name}`}
         </p>
       </div>
-      <button onClick={signOut} className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700" aria-label="Sign out" title="Sign out">
+      <button
+        onClick={handleSignOut}
+        disabled={signingOut}
+        className="rounded-lg p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700 disabled:opacity-50"
+        aria-label="Sign out"
+        title="Sign out"
+      >
         <LogOut className="size-4" />
       </button>
     </div>
@@ -38,10 +63,10 @@ function ProfileMenu() {
 }
 
 function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
-  const profile = useProfile()
+  const { role } = useCurrentUser()
   return (
     <nav className="space-y-1">
-      {NAV[profile.role].map((item) => (
+      {NAV[role].map((item) => (
         <NavLink
           key={item.to}
           to={item.to}
@@ -63,9 +88,9 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
 
 // The frame around every signed-in page: sidebar on desktop, top bar + bottom bar on phones.
 export function AppShell() {
-  const profile = useProfile()
+  const { role } = useCurrentUser()
   const [open, setOpen] = useState(false)
-  const bottomItems = NAV[profile.role].slice(0, 4)
+  const bottomItems = NAV[role].slice(0, 4)
 
   return (
     <div className="min-h-dvh">

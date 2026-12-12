@@ -88,7 +88,7 @@ describe('OpenAPI document: route coverage', () => {
       .sort();
     const documented = operations.map((o) => o.key).sort();
     expect(documented).toEqual(registered);
-    expect(documented).toHaveLength(28);
+    expect(documented).toHaveLength(29); // 28 + POST /api/admin-replacements (Q-18, 2026-12-12)
   });
 
   it('every registered route outside the docs UI is accounted for (nothing hidden)', () => {
@@ -126,6 +126,7 @@ describe('OpenAPI document: tags, summaries and security', () => {
   it('tags follow the path: /api/<area> -> <area>; /auth -> auth; /health -> health', () => {
     const expected: Record<string, string> = {
       contacts: 'contacts', users: 'users', teams: 'teams', 'hr-pitch': 'pitch', uploads: 'uploads', dashboard: 'dashboard',
+      'admin-replacements': 'users',
     };
     for (const { key, path, op } of operations) {
       const [first, second] = path.split('/').filter(Boolean);
@@ -211,9 +212,14 @@ describe('OpenAPI document: responses', () => {
     expect(byKey['POST /api/teams']).toEqual(expect.arrayContaining(['403', '409', '422']));
     expect(byKey['POST /api/hr-pitch']).toEqual(expect.arrayContaining(['403', '409']));
     expect(byKey['POST /api/uploads']).toEqual(expect.arrayContaining(['403', '422']));
+    expect(byKey['POST /api/admin-replacements']).toEqual(expect.arrayContaining(['403', '404', '409', '422']));
     const patchUser = operations.find((o) => o.key === 'PATCH /api/users/{id}')!.op.responses['409']!.description!;
     expect(patchUser).toMatch(/team_full/);
     expect(patchUser).toMatch(/email_change_linked_account/);
+    expect(patchUser).toMatch(/admin_replacement_required/);
+    const replace = operations.find((o) => o.key === 'POST /api/admin-replacements')!.op.responses['409']!.description!;
+    expect(replace).toMatch(/not_an_active_admin/);
+    expect(replace).toMatch(/admin_invariant/);
   });
 
   it('paginated lists document the page envelope', () => {

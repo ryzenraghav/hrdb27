@@ -38,6 +38,7 @@ const ID = {
   other: 'eeeeeeee-0000-4000-8000-000000000015',
   deact: 'eeeeeeee-0000-4000-8000-000000000016',
   admin: 'eeeeeeee-0000-4000-8000-000000000001',
+  admin2: 'eeeeeeee-0000-4000-8000-000000000002',
 };
 
 const e2eRoutes: FastifyPluginAsync = async (app) => {
@@ -76,18 +77,22 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('end-to-end si
     admin = new pg.Client({ connectionString: ADMIN_URL });
     await admin.connect();
     await q(`TRUNCATE hrdb_auth.sessions, public.status_history, public.contacts, public.uploads, public.hr_pitch, public.teams, public.users CASCADE`);
-    await q(`INSERT INTO public.users (id, name, email, role, team_id, is_active) VALUES ($1, 'E:ed', 'e-ed@svce.ac.in', 'ed', NULL, true)`, [ID.ed]);
+    // Migration 0007 (Q-18): every committed change must leave exactly two active admins, so the
+    // two admins are inserted first, in the same statement as the first other user.
+    await q(`INSERT INTO public.users (id, name, email, role, team_id, is_active) VALUES
+      ($1, 'E:admin', 'e-admin@svce.ac.in', 'admin', NULL, true),
+      ($2, 'E:admin2', 'e-admin2@svce.ac.in', 'admin', NULL, true),
+      ($3, 'E:ed', 'e-ed@svce.ac.in', 'ed', NULL, true)`, [ID.admin, ID.admin2, ID.ed]);
     await q(`INSERT INTO public.teams (id, name, ed_id) VALUES ($1, 'E:team', $2)`, [ID.team, ID.ed]);
     await q(`UPDATE public.users SET team_id = $1 WHERE id = $2`, [ID.team, ID.ed]);
     await q(
       `INSERT INTO public.users (id, name, email, role, team_id, is_active, google_sub) VALUES
-         ($1, 'E:admin',    'e-admin@svce.ac.in',    'admin',  NULL, true,  NULL),
-         ($2, 'E:member',   'E-Member@svce.ac.in',   'member', $7,   true,  NULL),
-         ($3, 'E:inactive', 'e-inactive@svce.ac.in', 'member', $7,   false, NULL),
-         ($4, 'E:linked',   'e-linked@svce.ac.in',   'member', $7,   true,  'sub-linked-original'),
-         ($5, 'E:other',    'e-other@svce.ac.in',    'member', $7,   true,  NULL),
-         ($6, 'E:deact',    'e-deact@svce.ac.in',    'member', $7,   true,  NULL)`,
-      [ID.admin, ID.member, ID.inactive, ID.linked, ID.other, ID.deact, ID.team],
+         ($1, 'E:member',   'E-Member@svce.ac.in',   'member', $6,   true,  NULL),
+         ($2, 'E:inactive', 'e-inactive@svce.ac.in', 'member', $6,   false, NULL),
+         ($3, 'E:linked',   'e-linked@svce.ac.in',   'member', $6,   true,  'sub-linked-original'),
+         ($4, 'E:other',    'e-other@svce.ac.in',    'member', $6,   true,  NULL),
+         ($5, 'E:deact',    'e-deact@svce.ac.in',    'member', $6,   true,  NULL)`,
+      [ID.member, ID.inactive, ID.linked, ID.other, ID.deact, ID.team],
     );
     app = await buildApp({
       config: integrationConfig({ DATABASE_URL: APP_URL! }),

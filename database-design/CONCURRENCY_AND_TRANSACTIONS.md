@@ -43,7 +43,7 @@ Every function acquires locks in this order (skipping what it doesn't need):
 | Upload cancel / expiry job | uploads `FOR UPDATE` (job uses `SKIP LOCKED`) | State check | Expiry never interrupts an in-progress commit |
 | User role/team/active change | teams `FOR UPDATE` → user `FOR UPDATE` | Capacity + one-ED index + guard rules (Q-51) | Violations → error, nothing changed |
 | Change team ED | teams `FOR UPDATE` → old ED and new ED `FOR UPDATE` (sorted) | Demote old before promoting new (index can't be deferred) | — |
-| HR Pitch reorder | section rows (implicit) | Deferrable unique `display_order` | Two simultaneous reorders: last commit wins (Admin-only, and there is one Admin) |
+| HR Pitch reorder | section rows (implicit) | Deferrable unique `display_order` | Two simultaneous reorders: last commit wins (Admin-only; there are two Admins, Q-18) |
 
 ### Why optimistic for edits, pessimistic for transfers
 - Edits are made by a person looking at a form for seconds or minutes. Holding a lock that long would block everyone else. The `version` / `expected_status` check catches the conflict at save time instead.

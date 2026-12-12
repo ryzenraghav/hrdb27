@@ -130,7 +130,7 @@ There's no code path where `owner_id` changes without a history row. The guard t
 | B. Member requests, ED approves | Members (who can't reassign) ask their ED to move a contact away | New permission for Members. Needs request UI, an ED inbox, notifications (not in spec), `state`/`decided_*` fields, `transfer_items`, and a pending-request uniqueness rule. Contacts in a pending request still belong to the old owner |
 | C. ED requests cross-team moves, Admin approves | EDs gain a path to move contacts to other teams, gated by the Admin | Widens ED scope beyond the spec's "within own team only". Needs the same structures as B, and the Admin must monitor a queue |
 | D. Destination must accept | The receiving member/ED accepts or rejects | Moves can stall; needs expiry. Conflicts with the spec's "disappears … and appears in the new one's" immediacy |
-| E. Two-person rule for bulk/handover | A second person confirms large moves | There's only one Admin (spec), so Admin-initiated moves would have no second approver |
+| E. Two-person rule for bulk/handover | A second person confirms large moves | Not in the spec and not built. Since Q-18 was revised on 2026-12-12 there are two Admins, so a second approver would now exist |
 
 **If any of B–E is chosen**, the additional structures are in `ER_DIAGRAM.md` ("Option not adopted"). Approval would run exactly the §3 transaction at approval time, re-validating scope and ownership then, because contacts may have changed while the request was pending. Requests touching contacts that changed in the meantime would be marked `stale` instead of applied.
 

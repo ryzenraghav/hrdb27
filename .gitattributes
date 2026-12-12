@@ -1,0 +1,11 @@
+# Files whose exact bytes are pinned by SHA-256 (db/CHECKSUMS.sha256 and the checksum table in
+# db/plans/20261212_initial_user_seed.md). Store and check them out byte for byte, with no
+# line-ending conversion, so a fresh clone on any machine still passes `sha256sum -c`.
+db/migrations/*.sql -text
+db/rollback/*.sql -text
+db/CHECKSUMS.sha256 -text
+db/seed/*.sql -text
+db/seed/*.psql -text
+db/seed/*.py -text
+scripts/db/verify_backup.sh -text
+scripts/db/data_digest.sql -text

@@ -89,13 +89,19 @@ export const ROUTE_ERRORS: Readonly<Record<string, Readonly<Record<number, strin
   },
   'POST /api/users': {
     403: '`forbidden` (admins only)',
-    409: '`email_taken`, `ed_team_inconsistent` (C4), `team_full` (14 active members)',
+    409: '`email_taken`, `ed_team_inconsistent` (C4), `team_full` (14 active members), `admin_replacement_required` (Q-18: admins are appointed only by replacement)',
     422: 'a database value rule',
   },
   'PATCH /api/users/:id': {
     403: '`forbidden` (admins only), `cannot_demote_self`',
-    409: '`email_taken`, `email_change_linked_account` (C9), `ed_locked`, `ed_team_inconsistent` (C4), `team_full`',
+    409: '`email_taken`, `email_change_linked_account` (C9), `ed_locked`, `ed_team_inconsistent` (C4), `team_full`, `admin_replacement_required` (Q-18: an admin cannot be demoted, deactivated, promoted or reactivated on their own), `admin_invariant` (the database refused: exactly two active admins)',
     422: 'a database value rule',
+  },
+  'POST /api/admin-replacements': {
+    403: '`forbidden` (admins only), `cannot_demote_self` (the other admin must replace you)',
+    404: '`not_found` (either user)',
+    409: '`not_an_active_admin`, `invalid_replacement` (must be an active member, or an active ED who leads no team), `admin_invariant` (the database refused: exactly two active admins)',
+    422: '`invalid_replacement` (the same user twice)',
   },
   'POST /api/teams': {
     403: '`forbidden` (admins only)',

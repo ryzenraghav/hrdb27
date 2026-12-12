@@ -1,0 +1,414 @@
+-- HRDB initial user seed for the live hrdb27 schema (public.users, public.teams).
+-- Written for hrdb27 specifically; it does not use the Supabase-era app.seed_users function.
+-- Design and usage: db/seed/README.md. Live procedure: db/plans/20261212_initial_user_seed.md.
+--
+-- ALWAYS run it through db/seed/run_seed.py, never directly. The runner first checks both files'
+-- structure WITHOUT printing their contents (UTF-8, line endings, exactly 4 fields per record, no
+-- blank lines, strict CSV quoting), binds a live run to the SHA-256 of the files that passed the
+-- dry run, and gives psql a private copy of exactly those bytes. A structurally broken file would
+-- otherwise reach COPY, and PostgreSQL's COPY error context quotes the offending row (an email and
+-- a name) in the server log. This script refuses to run without the runner's variables.
+--
+-- What it does, in ONE transaction:
+--   1. Refuses unless it runs as the temporary seed role hrdb_seed (session and current user, not
+--      a superuser, BYPASSRLS so that it sees every row), the runner's prevalidation variables are
+--      present, and, for a live run, confirm_target names this exact database and port AND
+--      confirm_sysid this cluster's system identifier (a copy on the same port cannot pass).
+--   2. Locks users and teams against concurrent writes, then refuses if either table already has
+--      rows (initial seed only).
+--   3. Loads the team list and the users CSV, normalises them and checks EVERY rule, collecting
+--      every error with its row number. Errors never print an email address or a name.
+--   4. Dry run (the default): reports and rolls back. Nothing is inserted, even temporarily.
+--   5. Live run (dry_run=false): inserts admins, EDs, teams, ED team assignments, members, in
+--      that order, re-checks the whole result, and commits only if every check passes. With
+--      migration 0007 applied, the database also requires exactly two active admins at COMMIT.
+--
+-- Fixed expectations (Q-1, Q-17, Q-18 approved 2026-12-12): 6 teams; per team exactly 1 ED and 14
+-- members; exactly 2 admins with no team; 92 users in total.
+
+\set ON_ERROR_STOP on
+\set QUIET on
+-- Client output: one line per error, never the server's CONTEXT (which can quote input data).
+\set VERBOSITY terse
+\set SHOW_CONTEXT never
+\pset pager off
+\pset format unaligned
+\pset tuples_only on
+\pset footer off
+
+\if :{?users_file}
+\else
+  \set users_file ''
+\endif
+\if :{?teams_file}
+\else
+  \set teams_file ''
+\endif
+\if :{?dry_run}
+\else
+  \set dry_run true
+\endif
+\if :{?confirm_target}
+\else
+  \set confirm_target ''
+\endif
+\if :{?confirm_sysid}
+\else
+  \set confirm_sysid ''
+\endif
+\if :{?prevalidated}
+\else
+  \set prevalidated ''
+\endif
+\if :{?users_sha256}
+\else
+  \set users_sha256 ''
+\endif
+\if :{?teams_sha256}
+\else
+  \set teams_sha256 ''
+\endif
+
+SET client_encoding = 'UTF8';
+SET client_min_messages = warning;
+
+-- ---- 1. Who and where (before anything is read or locked) -----------------------------------
+SELECT (:'users_file' <> '' AND :'teams_file' <> '') AS seed_have_files,
+       (:'dry_run' IN ('true', 'false')) AS seed_dry_run_valid,
+       (:'dry_run' = 'false') AS seed_live,
+       (session_user = 'hrdb_seed' AND current_user = 'hrdb_seed') AS seed_is_seed_role,
+       (pg_catalog.current_setting('is_superuser') = 'off') AS seed_not_superuser,
+       coalesce((SELECT r.rolbypassrls FROM pg_catalog.pg_roles r WHERE r.rolname = current_user), false) AS seed_sees_all_rows,
+       (:'prevalidated' = 'yes' AND :'users_sha256' ~ '^[0-9a-f]{64}$' AND :'teams_sha256' ~ '^[0-9a-f]{64}$') AS seed_prevalidated,
+       (pg_catalog.inet_server_port() IS NOT NULL
+        AND :'confirm_target' = pg_catalog.format('%s@%s', pg_catalog.current_database(), pg_catalog.inet_server_port())
+        AND :'confirm_sysid' = (SELECT s.system_identifier::text FROM pg_catalog.pg_control_system() s)) AS seed_target_confirmed,
+       pg_catalog.format('%s@%s', pg_catalog.current_database(),
+                         coalesce(pg_catalog.inet_server_port()::text, 'local-socket')) AS seed_target
+\gset
+
+\if :seed_have_files
+\else
+  DO $r$ BEGIN RAISE EXCEPTION 'SEED|REFUSED|give both -v users_file=... and -v teams_file=...'; END $r$;
+\endif
+\if :seed_dry_run_valid
+\else
+  DO $r$ BEGIN RAISE EXCEPTION 'SEED|REFUSED|dry_run must be exactly true or false'; END $r$;
+\endif
+\if :seed_is_seed_role
+\else
+  DO $r$ BEGIN RAISE EXCEPTION 'SEED|REFUSED|connect as the temporary seed role hrdb_seed (not postgres, not hrdb_app, no SET ROLE)'; END $r$;
+\endif
+\if :seed_not_superuser
+\else
+  DO $r$ BEGIN RAISE EXCEPTION 'SEED|REFUSED|the seed role must not be a superuser'; END $r$;
+\endif
+\if :seed_sees_all_rows
+\else
+  DO $r$ BEGIN RAISE EXCEPTION 'SEED|REFUSED|the seed role needs BYPASSRLS; without it the empty-database check would see no rows'; END $r$;
+\endif
+\if :seed_prevalidated
+\else
+  DO $r$ BEGIN RAISE EXCEPTION 'SEED|REFUSED|run the seed through db/seed/run_seed.py (structural prevalidation and SHA-256 binding)'; END $r$;
+\endif
+\if :seed_live
+  \if :seed_target_confirmed
+  \else
+    DO $r$ BEGIN RAISE EXCEPTION 'SEED|REFUSED|a live run needs confirm_target=<database>@<port> and confirm_sysid=<system identifier> naming this exact server'; END $r$;
+  \endif
+  \echo 'SEED|MODE|LIVE on' :seed_target
+\else
+  \echo 'SEED|MODE|DRY RUN on' :seed_target '(nothing will be written)'
+\endif
+\echo 'SEED|INPUTS|users sha256' :users_sha256 '| teams sha256' :teams_sha256
+
+BEGIN;
+SET LOCAL lock_timeout = '10s';
+SET LOCAL statement_timeout = '60s';
+-- pg_catalog first, so no object in public can stand in for a built-in function. public stays on
+-- the path because the existing trigger functions (enforce_team_membership_rules,
+-- validate_team_ed) name "teams" and "users" without a schema and run with the caller's path.
+-- pg_temp last: this script's own temporary objects are all named seed_* and always qualified.
+SET LOCAL search_path = pg_catalog, public, pg_temp;
+
+-- ---- 2. Lock and check the tables are empty ----------------------------------------------
+-- SHARE ROW EXCLUSIVE: others can still read, nobody else can insert or update until we finish.
+LOCK TABLE public.users, public.teams IN SHARE ROW EXCLUSIVE MODE;
+
+CREATE TEMP TABLE seed_errors (line_no integer, message text NOT NULL) ON COMMIT DROP;
+
+INSERT INTO pg_temp.seed_errors (line_no, message)
+SELECT NULL, pg_catalog.format('database already has %s user(s) and %s team(s); the initial seed only runs on an empty database', u, t)
+FROM (SELECT (SELECT count(*) FROM public.users) AS u, (SELECT count(*) FROM public.teams) AS t) c
+WHERE u > 0 OR t > 0;
+
+-- ---- 3. Helpers (temporary, this session only) ---------------------------------------------
+-- Characters refused in names and team names: C0/C1 controls (tab, CR and LF included), soft
+-- hyphen, zero-width characters, bidirectional controls, line/paragraph separators, word joiner,
+-- invisible operators, and a BOM anywhere but the start of a file. Code points, not locale classes.
+CREATE FUNCTION pg_temp.seed_has_forbidden(v text) RETURNS boolean
+LANGUAGE sql IMMUTABLE
+RETURN v ~ '[\u0001-\u001F\u007F-\u009F­​-‏ -‮⁠-⁤⁦-⁩﻿]';
+
+-- Normalise a name: Unicode space characters (no-break, figure, narrow no-break, ideographic,
+-- ...) become a plain space; then trim and collapse runs of spaces. Locale independent.
+CREATE FUNCTION pg_temp.seed_clean(v text) RETURNS text
+LANGUAGE sql IMMUTABLE
+RETURN pg_catalog.regexp_replace(
+         pg_catalog.btrim(pg_catalog.regexp_replace(v, '[  -   　]', ' ', 'g'), ' '),
+         ' {2,}', ' ', 'g');
+
+-- ---- 4. Load the files ---------------------------------------------------------------------
+-- run_seed.py has already checked both files' structure, so COPY is not expected to fail. If it
+-- did, ON_ERROR_STOP ends the run, the transaction is rolled back, and the client shows only the
+-- terse error (VERBOSITY terse, SHOW_CONTEXT never).
+CREATE TEMP TABLE seed_raw_teams (line_no integer GENERATED ALWAYS AS IDENTITY, name text) ON COMMIT DROP;
+CREATE TEMP TABLE seed_raw_users (
+  line_no integer GENERATED ALWAYS AS IDENTITY, c1 text, c2 text, c3 text, c4 text
+) ON COMMIT DROP;
+
+-- psql does not expand variables inside \copy, so build the commands first.
+\set seed_copy_teams '\\copy pg_temp.seed_raw_teams (name) FROM ' :'teams_file' ' WITH (FORMAT csv, ENCODING ''UTF8'')'
+\set seed_copy_users '\\copy pg_temp.seed_raw_users (c1, c2, c3, c4) FROM ' :'users_file' ' WITH (FORMAT csv, ENCODING ''UTF8'')'
+:seed_copy_teams
+:seed_copy_users
+
+-- ---- 5. Normalise ----------------------------------------------------------------------
+-- Teams: stored with the list's (cleaned) spelling; matched ignoring case and extra spaces.
+CREATE TEMP TABLE seed_teams ON COMMIT DROP AS
+SELECT line_no, raw,
+       pg_temp.seed_clean(raw) AS name,
+       pg_catalog.lower(pg_temp.seed_clean(raw)) AS key
+FROM (SELECT line_no, pg_catalog.regexp_replace(name, '^﻿', '') AS raw FROM pg_temp.seed_raw_teams) r;
+
+-- Header (row 1): exactly email, name, role, team in any order and case; a UTF-8 BOM is ignored.
+CREATE TEMP TABLE seed_header ON COMMIT DROP AS
+SELECT h.pos::integer AS pos, pg_catalog.lower(pg_catalog.btrim(h.val)) AS col
+FROM pg_temp.seed_raw_users r,
+     unnest(ARRAY[pg_catalog.regexp_replace(r.c1, '^﻿', ''), r.c2, r.c3, r.c4]) WITH ORDINALITY AS h(val, pos)
+WHERE r.line_no = 1;
+
+SELECT ((SELECT count(*) FROM pg_temp.seed_raw_users) > 0
+        AND (SELECT count(DISTINCT col) FROM pg_temp.seed_header WHERE col IN ('email', 'name', 'role', 'team')) = 4)
+       AS seed_header_ok
+\gset
+
+\if :seed_header_ok
+  CREATE TEMP TABLE seed_users ON COMMIT DROP AS
+  SELECT r.line_no,
+         pg_catalog.lower(pg_catalog.btrim(v[(SELECT pos FROM pg_temp.seed_header WHERE col = 'email')])) AS email,
+         v[(SELECT pos FROM pg_temp.seed_header WHERE col = 'name')] AS name_raw,
+         pg_temp.seed_clean(v[(SELECT pos FROM pg_temp.seed_header WHERE col = 'name')]) AS name,
+         pg_catalog.lower(pg_catalog.btrim(v[(SELECT pos FROM pg_temp.seed_header WHERE col = 'role')])) AS role,
+         v[(SELECT pos FROM pg_temp.seed_header WHERE col = 'team')] AS team_raw,
+         nullif(pg_temp.seed_clean(v[(SELECT pos FROM pg_temp.seed_header WHERE col = 'team')]), '') AS team_in
+  FROM pg_temp.seed_raw_users r, LATERAL (SELECT ARRAY[r.c1, r.c2, r.c3, r.c4] AS v) a
+  WHERE r.line_no > 1;
+\else
+  INSERT INTO pg_temp.seed_errors VALUES (1, 'header must be exactly: email, name, role, team (any order); the file is empty or the header is wrong');
+  CREATE TEMP TABLE seed_users (line_no integer, email text, name_raw text, name text, role text, team_raw text, team_in text) ON COMMIT DROP;
+\endif
+
+-- Each user's team, spelled as on the team list (NULL when absent or not on the list).
+ALTER TABLE pg_temp.seed_users ADD COLUMN team text;
+UPDATE pg_temp.seed_users u SET team = t.name
+FROM pg_temp.seed_teams t
+WHERE t.key = pg_catalog.lower(u.team_in)
+  AND t.line_no = (SELECT min(t2.line_no) FROM pg_temp.seed_teams t2 WHERE t2.key = t.key);
+
+-- ---- 6. Validate (every rule, every row; errors never print an email or a name) ------------
+-- Team list.
+INSERT INTO pg_temp.seed_errors
+SELECT NULL, pg_catalog.format('team list line %s is blank', line_no) FROM pg_temp.seed_teams WHERE name IS NULL OR name = '';
+INSERT INTO pg_temp.seed_errors
+SELECT NULL, pg_catalog.format('team list line %s contains a control, zero-width or bidirectional character', line_no)
+FROM pg_temp.seed_teams WHERE pg_temp.seed_has_forbidden(raw);
+INSERT INTO pg_temp.seed_errors
+SELECT NULL, pg_catalog.format('team list line %s: name longer than 100 characters (%s)', line_no, pg_catalog.char_length(name))
+FROM pg_temp.seed_teams WHERE pg_catalog.char_length(name) > 100;
+INSERT INTO pg_temp.seed_errors
+SELECT NULL, pg_catalog.format('team list line %s repeats line %s (team names must differ ignoring case)', t.line_no, f.first_line)
+FROM pg_temp.seed_teams t
+JOIN (SELECT key, min(line_no) AS first_line FROM pg_temp.seed_teams WHERE key <> '' GROUP BY key) f
+  ON f.key = t.key AND t.line_no > f.first_line;
+INSERT INTO pg_temp.seed_errors
+SELECT NULL, pg_catalog.format('team list must have exactly 6 teams (found %s)', count(*))
+FROM pg_temp.seed_teams HAVING count(*) <> 6;
+
+-- Rows.
+INSERT INTO pg_temp.seed_errors
+SELECT NULL, pg_catalog.format('the file must have exactly 92 users (found %s)', count(*))
+FROM pg_temp.seed_users HAVING count(*) <> 92 AND :'seed_header_ok'::boolean;
+
+-- Email: lowercased and trimmed, then ASCII only: letters, digits and . _ % + - before
+-- @svce.ac.in. Stricter than the database policy on purpose (no invisible or look-alike characters).
+INSERT INTO pg_temp.seed_errors
+SELECT line_no, 'email is missing' FROM pg_temp.seed_users WHERE email IS NULL OR email = '';
+INSERT INTO pg_temp.seed_errors
+SELECT line_no, 'email must be one address of letters, digits and . _ % + - ending exactly in @svce.ac.in'
+FROM pg_temp.seed_users
+WHERE email <> '' AND (email !~ '^[a-z0-9._%+-]+@svce\.ac\.in$' OR pg_catalog.char_length(email) > 255);
+INSERT INTO pg_temp.seed_errors
+SELECT u.line_no, pg_catalog.format('email repeats row %s (emails are compared lowercased and trimmed)', f.first_line)
+FROM pg_temp.seed_users u
+JOIN (SELECT email, min(line_no) AS first_line FROM pg_temp.seed_users WHERE email <> '' GROUP BY email) f
+  ON f.email = u.email AND u.line_no > f.first_line;
+
+INSERT INTO pg_temp.seed_errors
+SELECT line_no, 'name is missing' FROM pg_temp.seed_users WHERE name IS NULL OR name = '';
+INSERT INTO pg_temp.seed_errors
+SELECT line_no, 'name contains a control, zero-width or bidirectional character'
+FROM pg_temp.seed_users WHERE pg_temp.seed_has_forbidden(name_raw);
+INSERT INTO pg_temp.seed_errors
+SELECT line_no, pg_catalog.format('name longer than 150 characters (%s)', pg_catalog.char_length(name))
+FROM pg_temp.seed_users WHERE pg_catalog.char_length(name) > 150;
+
+INSERT INTO pg_temp.seed_errors
+SELECT line_no, 'role must be member, ed or admin'
+FROM pg_temp.seed_users WHERE role IS NULL OR role NOT IN ('member', 'ed', 'admin');
+
+INSERT INTO pg_temp.seed_errors
+SELECT line_no, 'team contains a control, zero-width or bidirectional character'
+FROM pg_temp.seed_users WHERE pg_temp.seed_has_forbidden(team_raw);
+INSERT INTO pg_temp.seed_errors
+SELECT line_no, 'an admin must have an empty team' FROM pg_temp.seed_users WHERE role = 'admin' AND team_in IS NOT NULL;
+INSERT INTO pg_temp.seed_errors
+SELECT line_no, pg_catalog.format('a %s needs a team', role) FROM pg_temp.seed_users WHERE role IN ('ed', 'member') AND team_in IS NULL;
+INSERT INTO pg_temp.seed_errors
+SELECT line_no, 'team is not on the team list'
+FROM pg_temp.seed_users WHERE role IN ('ed', 'member') AND team_in IS NOT NULL AND team IS NULL;
+
+-- Counts (only meaningful once the header could be read).
+INSERT INTO pg_temp.seed_errors
+SELECT NULL, pg_catalog.format('expected exactly %s %s (found %s)', want, label, found)
+FROM (VALUES ('admin', 'admins', 2), ('ed', 'EDs', 6), ('member', 'members', 84)) AS e(role, label, want)
+CROSS JOIN LATERAL (SELECT count(*) AS found FROM pg_temp.seed_users u WHERE u.role = e.role) c
+WHERE found <> want AND :'seed_header_ok'::boolean;
+
+INSERT INTO pg_temp.seed_errors
+SELECT NULL, pg_catalog.format('team list line %s has %s ED(s); it needs exactly 1', t.line_no,
+                    (SELECT count(*) FROM pg_temp.seed_users u WHERE u.role = 'ed' AND u.team = t.name))
+FROM pg_temp.seed_teams t
+WHERE t.name <> '' AND :'seed_header_ok'::boolean
+  AND (SELECT count(*) FROM pg_temp.seed_users u WHERE u.role = 'ed' AND u.team = t.name) <> 1;
+INSERT INTO pg_temp.seed_errors
+SELECT NULL, pg_catalog.format('team list line %s has %s member(s); it needs exactly 14', t.line_no,
+                    (SELECT count(*) FROM pg_temp.seed_users u WHERE u.role = 'member' AND u.team = t.name))
+FROM pg_temp.seed_teams t
+WHERE t.name <> '' AND :'seed_header_ok'::boolean
+  AND (SELECT count(*) FROM pg_temp.seed_users u WHERE u.role = 'member' AND u.team = t.name) <> 14;
+
+-- ---- 7. Report -------------------------------------------------------------------------------
+SELECT pg_catalog.format('SEED|ERROR|%s|%s', coalesce('row ' || line_no, 'file'), message)
+FROM pg_temp.seed_errors ORDER BY line_no NULLS FIRST, message;
+
+SELECT (count(*) = 0) AS seed_valid, count(*) AS seed_error_count FROM pg_temp.seed_errors \gset
+
+\if :seed_valid
+\else
+  \echo 'SEED|INVALID|' :seed_error_count 'error(s); nothing was written'
+  DO $r$ BEGIN RAISE EXCEPTION 'SEED|ABORTED|validation failed; the transaction is rolled back'; END $r$;
+\endif
+
+\if :seed_live
+\else
+  \echo 'SEED|DRY RUN|VALID|92 users (2 admins, 6 EDs, 84 members) in 6 teams; nothing was written'
+  ROLLBACK;
+  \quit
+\endif
+
+-- ---- 8. Live: insert in the required order ---------------------------------------------
+-- id, is_active (true), created_at and google_sub (NULL) are left to their defaults: no Google
+-- identity is linked here; each person links on their own first sign-in.
+
+-- a. Admins (no team).
+INSERT INTO public.users (name, email, role, team_id)
+SELECT name, email, 'admin'::public.user_role, NULL FROM pg_temp.seed_users WHERE role = 'admin' ORDER BY line_no;
+
+-- b. EDs, without a team yet (the team row needs its ED to exist first: trg_validate_team_ed).
+INSERT INTO public.users (name, email, role, team_id)
+SELECT name, email, 'ed'::public.user_role, NULL FROM pg_temp.seed_users WHERE role = 'ed' ORDER BY line_no;
+
+-- c. Teams, each led by its ED.
+INSERT INTO public.teams (name, ed_id)
+SELECT t.name, pu.id
+FROM pg_temp.seed_teams t
+JOIN pg_temp.seed_users su ON su.role = 'ed' AND su.team = t.name
+JOIN public.users pu ON pu.email = su.email
+ORDER BY t.line_no;
+
+-- d. Each ED belongs to the team they lead (current_app_team_id() reads users.team_id).
+UPDATE public.users u SET team_id = t.id
+FROM public.teams t
+WHERE t.ed_id = u.id AND u.role = 'ed';
+
+-- e. Members (trg_enforce_team_membership enforces the 14-member cap again).
+INSERT INTO public.users (name, email, role, team_id)
+SELECT su.name, su.email, 'member'::public.user_role, t.id
+FROM pg_temp.seed_users su JOIN public.teams t ON t.name = su.team
+WHERE su.role = 'member'
+ORDER BY su.line_no;
+
+-- ---- 9. Live: verify the whole result before committing -----------------------------------
+DO $post$
+DECLARE
+  n bigint;
+BEGIN
+  IF (SELECT count(*) FROM public.users) <> 92 OR (SELECT count(*) FROM public.teams) <> 6 THEN
+    RAISE EXCEPTION 'SEED|POST-CHECK FAILED|expected 92 users and 6 teams';
+  END IF;
+  -- Exactly the people in the file, with the role and team the file gives them.
+  SELECT count(*) INTO n FROM (
+    (SELECT su.email, su.name, su.role, su.team FROM pg_temp.seed_users su
+     EXCEPT
+     SELECT u.email, u.name, u.role::text, t.name FROM public.users u LEFT JOIN public.teams t ON t.id = u.team_id)
+    UNION ALL
+    (SELECT u.email, u.name, u.role::text, t.name FROM public.users u LEFT JOIN public.teams t ON t.id = u.team_id
+     EXCEPT
+     SELECT su.email, su.name, su.role, su.team FROM pg_temp.seed_users su)) d;
+  IF n <> 0 THEN
+    RAISE EXCEPTION 'SEED|POST-CHECK FAILED|% user row(s) differ from the file', n;
+  END IF;
+  -- Teams are exactly the list.
+  IF EXISTS (SELECT name FROM pg_temp.seed_teams EXCEPT SELECT name FROM public.teams)
+     OR EXISTS (SELECT name FROM public.teams EXCEPT SELECT name FROM pg_temp.seed_teams) THEN
+    RAISE EXCEPTION 'SEED|POST-CHECK FAILED|teams differ from the team list';
+  END IF;
+  -- Exactly 2 users with the admin role, both active, neither on a team.
+  IF (SELECT count(*) FROM public.users WHERE role = 'admin') <> 2
+     OR (SELECT count(*) FROM public.users WHERE role = 'admin' AND is_active AND team_id IS NULL) <> 2 THEN
+    RAISE EXCEPTION 'SEED|POST-CHECK FAILED|expected exactly 2 active admins without a team';
+  END IF;
+  -- Every team has one active ED, who belongs to that team; every ED leads exactly one team.
+  IF EXISTS (SELECT 1 FROM public.teams t JOIN public.users u ON u.id = t.ed_id
+             WHERE u.role <> 'ed' OR NOT u.is_active OR u.team_id IS DISTINCT FROM t.id)
+     OR EXISTS (SELECT 1 FROM public.users u WHERE u.role = 'ed'
+                AND (SELECT count(*) FROM public.teams t WHERE t.ed_id = u.id AND t.id = u.team_id) <> 1) THEN
+    RAISE EXCEPTION 'SEED|POST-CHECK FAILED|ED and team do not agree';
+  END IF;
+  -- Exactly 14 active members in every team.
+  IF EXISTS (SELECT 1 FROM public.teams t
+             WHERE (SELECT count(*) FROM public.users u
+                    WHERE u.team_id = t.id AND u.role = 'member' AND u.is_active) <> 14) THEN
+    RAISE EXCEPTION 'SEED|POST-CHECK FAILED|a team does not have exactly 14 active members';
+  END IF;
+  -- No Google identity is linked; every email has the strict form; everyone is active.
+  IF EXISTS (SELECT 1 FROM public.users WHERE google_sub IS NOT NULL) THEN
+    RAISE EXCEPTION 'SEED|POST-CHECK FAILED|a Google identity is linked';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.users
+             WHERE email <> pg_catalog.lower(pg_catalog.btrim(email)) OR email !~ '^[a-z0-9._%+-]+@svce\.ac\.in$' OR NOT is_active) THEN
+    RAISE EXCEPTION 'SEED|POST-CHECK FAILED|an email is not normalised or a user is inactive';
+  END IF;
+END
+$post$;
+
+COMMIT;
+
+\echo 'SEED|COMMITTED|92 users (2 admins, 6 EDs, 84 members) in 6 teams'
+-- Team names are printed only now, after they passed validation (no control or bidi characters).
+-- Error lines above name teams by their line in the team list instead.
+SELECT pg_catalog.format('SEED|TEAM|%s|ED: %s|members: %s', t.name,
+              (SELECT count(*) FROM public.users u WHERE u.team_id = t.id AND u.role = 'ed'),
+              (SELECT count(*) FROM public.users u WHERE u.team_id = t.id AND u.role = 'member'))
+FROM public.teams t ORDER BY t.name;

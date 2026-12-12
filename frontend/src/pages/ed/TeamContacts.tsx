@@ -1,12 +1,12 @@
 import { ManageContacts } from '../../components/contacts/ManageContacts'
 import { PageHeader } from '../../components/ui/Card'
-import { useProfile } from '../../context/AuthContext'
+import { useMyTeam } from '../../hooks/useMyTeam'
 
 export default function TeamContacts() {
-  const profile = useProfile()
+  const team = useMyTeam()
   return (
     <>
-      <PageHeader title="Team contacts" subtitle={`Every contact owned by ${profile.team_name ?? 'your team'}. Select rows to reassign or delete.`} />
+      <PageHeader title="Team contacts" subtitle={`Every contact owned by ${team.data?.name ?? 'your team'}. Open a contact to reassign it.`} />
       <ManageContacts scope="team" />
     </>
   )

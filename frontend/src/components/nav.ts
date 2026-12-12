@@ -1,5 +1,4 @@
 import {
-  ArrowRightLeft,
   BookOpenText,
   Building2,
   LayoutDashboard,
@@ -38,7 +37,6 @@ export const NAV: Record<Role, NavItem[]> = {
     { to: '/admin/contacts', label: 'All contacts', icon: ListChecks },
     { to: '/admin/users', label: 'Users', icon: Users },
     { to: '/admin/teams', label: 'Teams', icon: Building2 },
-    { to: '/admin/handover', label: 'Handover', icon: ArrowRightLeft },
     { to: '/admin/pitch', label: 'Edit HR Pitch', icon: PencilLine },
     { to: '/upload', label: 'Upload', icon: Upload },
     { to: '/pitch', label: 'HR Pitch', icon: BookOpenText },

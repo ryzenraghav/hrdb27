@@ -1,32 +1,44 @@
 import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowDown, ArrowUp, Eye, Plus, Trash2 } from 'lucide-react'
-import { getPitch, savePitch } from '../../api/pitch'
-import { newId } from '../../api/mockDb'
+import { createPitchSection, deletePitchSection, listPitchSections, updatePitchSection } from '../../api/pitch'
 import { Button } from '../../components/ui/Button'
 import { Card, PageHeader } from '../../components/ui/Card'
 import { Field, Input, Textarea } from '../../components/ui/Field'
 import { ErrorState, Spinner } from '../../components/ui/States'
 import { useToast } from '../../components/ui/Toast'
 import { useAsync } from '../../hooks/useAsync'
+import { planPitchChanges, type PitchDraft, type PitchStep } from '../../lib/pitchPlan'
 
-type Draft = { id: string; title: string; body: string }
+let nextKey = 0
+const newKey = () => `new-${++nextKey}`
 
+function runStep(step: PitchStep): Promise<unknown> {
+  if (step.kind === 'delete') return deletePitchSection(step.id)
+  if (step.kind === 'update') return updatePitchSection(step.id, step.patch)
+  return createPitchSection(step.input)
+}
+
+/**
+ * Admin: edit the shared HR pitch. "Publish changes" sends one request per changed section
+ * (the backend has no replace-all call), in order, and stops at the first one refused. The page
+ * then reloads what the backend holds, so it never shows unsaved text as saved.
+ */
 export default function PitchEditor() {
   const toast = useToast()
-  const { data, loading, error, reload } = useAsync(() => getPitch(), [])
-  const [sections, setSections] = useState<Draft[]>([])
+  const { data, loading, error, reload } = useAsync((signal) => listPitchSections(signal).then((r) => r.items), [])
+  const [sections, setSections] = useState<PitchDraft[]>([])
   const [saving, setSaving] = useState(false)
   const [dirty, setDirty] = useState(false)
 
   useEffect(() => {
     if (data) {
-      setSections(data.map(({ id, title, body }) => ({ id, title, body })))
+      setSections(data.map(({ id, sectionTitle, body }) => ({ key: id, id, sectionTitle, body })))
       setDirty(false)
     }
   }, [data])
 
-  function update(i: number, patch: Partial<Draft>) {
+  function update(i: number, patch: Partial<PitchDraft>) {
     setSections((s) => s.map((x, j) => (j === i ? { ...x, ...patch } : x)))
     setDirty(true)
   }
@@ -34,7 +46,7 @@ export default function PitchEditor() {
   function move(i: number, dir: -1 | 1) {
     setSections((s) => {
       const next = [...s]
-      ;[next[i], next[i + dir]] = [next[i + dir], next[i]]
+      ;[next[i], next[i + dir]] = [next[i + dir]!, next[i]!]
       return next
     })
     setDirty(true)
@@ -46,24 +58,35 @@ export default function PitchEditor() {
   }
 
   function add() {
-    setSections((s) => [...s, { id: newId('p'), title: '', body: '' }])
+    setSections((s) => [...s, { key: newKey(), id: null, sectionTitle: '', body: '' }])
     setDirty(true)
   }
 
   async function save() {
-    if (sections.some((s) => !s.title.trim() || !s.body.trim())) {
+    if (sections.some((s) => !s.sectionTitle.trim() || !s.body.trim())) {
       toast.error('Every section needs a title and text')
       return
     }
+    const titles = sections.map((s) => s.sectionTitle.trim().toLowerCase())
+    if (new Set(titles).size !== titles.length) {
+      toast.error('Two sections have the same title. Every title must be different.')
+      return
+    }
+    const steps = planPitchChanges(data ?? [], sections)
     setSaving(true)
+    let done = 0
     try {
-      await savePitch(sections)
+      for (const step of steps) {
+        await runStep(step)
+        done++
+      }
       toast.success('HR Pitch published for everyone')
-      reload()
     } catch (e) {
-      toast.error((e as Error).message)
+      const failed = steps[done]!
+      toast.error(`Saved ${done} of ${steps.length} changes. "${failed.title}" was not saved: ${(e as Error).message}`)
     } finally {
       setSaving(false)
+      reload()
     }
   }
 
@@ -91,7 +114,7 @@ export default function PitchEditor() {
 
       <div className="mx-auto max-w-3xl space-y-4">
         {sections.map((s, i) => (
-          <Card key={s.id} className="p-5">
+          <Card key={s.key} className="p-5">
             <div className="mb-4 flex items-center justify-between">
               <span className="text-xs font-semibold tracking-wide text-slate-400 uppercase">Section {i + 1}</span>
               <div className="flex gap-1">
@@ -112,11 +135,11 @@ export default function PitchEditor() {
               </div>
             </div>
             <div className="space-y-3">
-              <Field label="Title" htmlFor={`t-${s.id}`}>
-                <Input id={`t-${s.id}`} value={s.title} onChange={(e) => update(i, { title: e.target.value })} />
+              <Field label="Title" htmlFor={`t-${s.key}`}>
+                <Input id={`t-${s.key}`} value={s.sectionTitle} maxLength={200} onChange={(e) => update(i, { sectionTitle: e.target.value })} />
               </Field>
-              <Field label="Text" htmlFor={`b-${s.id}`}>
-                <Textarea id={`b-${s.id}`} rows={4} value={s.body} onChange={(e) => update(i, { body: e.target.value })} />
+              <Field label="Text" htmlFor={`b-${s.key}`}>
+                <Textarea id={`b-${s.key}`} rows={4} value={s.body} maxLength={20000} onChange={(e) => update(i, { body: e.target.value })} />
               </Field>
             </div>
           </Card>

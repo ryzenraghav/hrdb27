@@ -61,7 +61,7 @@ What held up: staging → validate → preview → single-transaction commit; id
 
 ## 4. User and team relationships
 
-**Spec:** "each ED leads one team of 14 members"; "Team = one ED plus their 14 members"; `users.team_id`; `teams.ed_id` "points to a user with role ed"; one Admin who has no contacts; Admin changes role/team/deactivates users and changes a team's ED.
+**Spec:** "each ED leads one team of 14 members"; "Team = one ED plus their 14 members"; `users.team_id`; `teams.ed_id` "points to a user with role ed"; one Admin who has no contacts (the count is superseded by Q-18 on 2026-12-12: two Admins); Admin changes role/team/deactivates users and changes a team's ED.
 
 | # | Finding | Result |
 |---|---|---|
@@ -71,7 +71,7 @@ What held up: staging → validate → preview → single-transaction commit; id
 | U-4 | **Gap:** role/team changes could break other rules. An ED promoted to Admin would leave contacts owned by an Admin. A member moved to another team silently drags their contacts along. Demoting an ED leaves the team without an ED. | New guard rules on `users`, with alternatives in Q-51; related Q-15, Q-16, Q-19 |
 | U-5 | A team can temporarily have no active ED (after a deactivation). Members keep working; nobody has the ED view. | Allowed. The Admin assigns a new ED (Q-19) |
 | U-6 | The first design removed `teams.ed_id` (circular reference). An alternative keeps it safely: a composite FK `(ed_id, id) → users(id, team_id)` guarantees the ED belongs to the team. | Both presented in Q-52. Derived approach still recommended |
-| U-7 | **The Q-18 recommendation (allow a backup Admin) contradicted a decided spec item** ("Decided: one Admin"). | Recommendation revised to follow the spec, with a developer-run recovery procedure |
+| U-7 | **The Q-18 recommendation (allow a backup Admin) contradicted a decided spec item** ("Decided: one Admin"). | Recommendation revised to follow the spec, with a developer-run recovery procedure. **Superseded 2026-12-12:** exactly two active Admins, approved as a permanent invariant (migration 0007, atomic replacement only) |
 
 ## 5. Audit architecture
 

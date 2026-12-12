@@ -109,7 +109,7 @@ FK columns that need their own index (Postgres doesn't create them automatically
 |---|---|
 | Admin has no team; Member/ED have one | CHECK `users_role_team_ck` |
 | At most one active ED per team | Partial unique index |
-| At most one active Admin ⚠ Q-18 | Partial unique index |
+| Exactly two active Admins, always (Q-18, 2026-12-12) | Deferred constraint triggers checked at COMMIT (migration 0007) |
 | ≤ 14 active members per team ⚠ Q-17 | Trigger with team-row lock |
 | Contact owner is an active Member/ED | `contacts_a_guard` trigger |
 | ED can only assign within own team; Member only to self | RLS `WITH CHECK app.can_assign_to(owner_id)` |
@@ -129,7 +129,7 @@ FK columns that need their own index (Postgres doesn't create them automatically
 | "Team: one ED plus their 14 members" | Members and the ED share `team_id`; ≤ 14 active members (trigger, Q-17) | ✔ |
 | `users.team_id` (spec data model) | `users.team_id` | ✔ One team per user; no many-to-many needed |
 | `teams.ed_id` "points to a user with role ed" | Derived from `users` (J1); alternative with composite FK in Q-52 | ✔ Same guarantee, no cycle |
-| "There is one Admin … do not … keep their own contacts" | Admin: `team_id IS NULL`; can't own contacts (guard); one active Admin (index; Q-18 revised to follow spec) | ✔ |
+| "There is one Admin … do not … keep their own contacts" | Admin: `team_id IS NULL`; can't own contacts (guard); **two** active Admins (Q-18 revised and approved 2026-12-12; deferred triggers, migration 0007) | ✔ (deliberate change from the spec) |
 | Admin "change their role or team, deactivate them" | `api.update_user`, `api.deactivate_user` with guard rules (Q-15, Q-16, Q-51) | ✔ Side effects now explicit |
 | Admin "Manage teams: create or rename a team, change its ED" | `teams` insert/update; `api.set_team_ed` | ✔ |
 | "If someone joins or leaves mid-way, the Admin updates the list" | Add user; deactivate (+ handover) | ✔ |
@@ -140,7 +140,7 @@ FK columns that need their own index (Postgres doesn't create them automatically
 |---|---|---|---|---|
 | Must have a team | yes | yes | no (must be NULL) | CHECK `users_role_team_ck` |
 | Per-team limit (active) | ≤ 14 ⚠ Q-17 | ≤ 1 | — | trigger / partial unique index |
-| Global limit (active) | — | — | 1 ⚠ Q-18 | partial unique index |
+| Global limit (active) | — | — | exactly 2 (Q-18) | deferred constraint triggers (0007) |
 | May own contacts | yes | yes | **no** | guard on `contacts` + guard on `users` (role change) |
 | May be upload target | yes (self, or by ED/Admin) | yes | no | `app.can_assign_to` |
 | May be reassign destination | yes | yes | no | `app.can_assign_to` |
@@ -149,7 +149,7 @@ FK columns that need their own index (Postgres doesn't create them automatically
 | Role change → admin | only if owning no contacts and no active Admin exists | same | — | `users_guard` ⚠ Q-51 |
 | Role change admin → member/ed | needs a team; blocked if last active Admin | same | — | CHECK + `users_guard` |
 | Team change | contacts follow the owner ⚠ Q-16 | same; can't enter a team that has an active ED | — | derived scope; unique index |
-| Deactivation while owning contacts | via `api.deactivate_user` with handover ⚠ Q-15 | same | blocked if last Admin | `users_guard` |
+| Deactivation while owning contacts | via `api.deactivate_user` with handover ⚠ Q-15 | same | only through an Admin replacement (Q-18) | backend + 0007 triggers |
 
 ## 7. [R2] Is anything in the relationships still at risk?
 

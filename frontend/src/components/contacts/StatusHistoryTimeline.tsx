@@ -1,42 +1,49 @@
 import { ArrowRightLeft } from 'lucide-react'
 import { formatDateTime } from '../../lib/format'
-import type { HistoryEvent } from '../../lib/types'
+import type { StatusHistoryEntry } from '../../lib/types'
 import { EmptyState } from '../ui/States'
 import { StatusBadge } from './StatusBadge'
 
-/** Newest-first list of every status change and reassignment. */
-export function StatusHistoryTimeline({ events }: { events: HistoryEvent[] }) {
-  if (events.length === 0) return <EmptyState title="No changes yet" message="Status changes will appear here." />
+/**
+ * Newest-first list of every status change and reassignment (GET /api/contacts/:id/history,
+ * which the backend returns oldest first). The note is written by the database ("Status changed",
+ * "Reassigned from <id> to <id>"), so it is not shown as is: raw user ids mean nothing to people.
+ */
+export function StatusHistoryTimeline({ events }: { events: StatusHistoryEntry[] }) {
+  if (events.length === 0) return <EmptyState title="No changes yet" message="Status changes and reassignments will appear here." />
+
+  const newestFirst = [...events].reverse()
 
   return (
     <ol className="relative space-y-6 border-l border-slate-200 pl-6">
-      {events.map((e) => {
-        const isTransfer = e.old_status === null && e.note?.startsWith('Reassigned')
+      {newestFirst.map((e) => {
+        const reassigned = e.note?.includes('Reassigned') ?? false
+        const statusChanged = e.oldStatus !== null && e.oldStatus !== e.newStatus
         return (
           <li key={e.id} className="relative">
             <span
-              className={`absolute top-1 -left-[31px] grid size-4 place-items-center rounded-full ring-4 ring-white ${isTransfer ? 'bg-amber-400' : 'bg-brand-500'}`}
+              className={`absolute top-1 -left-[31px] grid size-4 place-items-center rounded-full ring-4 ring-white ${reassigned && !statusChanged ? 'bg-amber-400' : 'bg-brand-500'}`}
             />
             <div className="flex flex-wrap items-center gap-2 text-sm">
-              {isTransfer ? (
-                <span className="inline-flex items-center gap-1.5 font-medium text-slate-900">
-                  <ArrowRightLeft className="size-4 text-amber-500" /> {e.note}
-                </span>
-              ) : (
+              {(statusChanged || !reassigned) && (
                 <>
-                  {e.old_status && (
+                  {e.oldStatus && e.oldStatus !== e.newStatus && (
                     <>
-                      <StatusBadge status={e.old_status} />
+                      <StatusBadge status={e.oldStatus} />
                       <span className="text-slate-400">→</span>
                     </>
                   )}
-                  <StatusBadge status={e.new_status} />
+                  <StatusBadge status={e.newStatus} />
                 </>
               )}
+              {reassigned && (
+                <span className="inline-flex items-center gap-1.5 font-medium text-slate-900">
+                  <ArrowRightLeft className="size-4 text-amber-500" /> Reassigned to a new owner
+                </span>
+              )}
             </div>
-            {!isTransfer && e.note && <p className="mt-2 rounded-lg bg-slate-50 px-3 py-2 text-sm text-slate-700">{e.note}</p>}
             <p className="mt-1.5 text-xs text-slate-500">
-              {e.changed_by_name} · {formatDateTime(e.changed_at)}
+              {e.changedBy.label} · {formatDateTime(e.changedAt)}
             </p>
           </li>
         )

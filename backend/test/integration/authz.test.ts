@@ -80,11 +80,13 @@ describe('actor loading and refusals in the real database (rolled back)', () => 
  * Migration state of hrdb27 (read-only, as hrdb_app; catalogs only). Each of 0005 and 0006 must be
  * exactly one reviewed version, wholly present or wholly absent, never partial or edited; and the
  * level must be the one this run expects:
+ *   HRDB_EXPECTED_MIGRATION=0007  (0005, 0006 and 0007 applied: a throwaway copy; 0007 is NOT applied to hrdb27)
  *   HRDB_EXPECTED_MIGRATION=0006  (default: hrdb27's recorded state, both applied on 2026-12-11)
  *   HRDB_EXPECTED_MIGRATION=0005  (0005 applied, 0006 not)
  *   HRDB_EXPECTED_MIGRATION=0004  (neither applied: a copy from before 2026-12-11)
  * Pinned values: db/plans/20261211_apply_0005_0006.md section 4 (policy text is read under
- * search_path pg_catalog, pg_temp, as the migrations read it).
+ * search_path pg_catalog, pg_temp, as the migrations read it); 0007's were read from a throwaway
+ * copy on 2026-12-12 (db/plans/20261212_initial_user_seed.md).
  */
 const PINS = {
   guard0004: 'e71af3f5fde463a2b2ebe74716a2eb2b',
@@ -95,9 +97,15 @@ const PINS = {
   revoke0006: 'da7e04292a3b8eb00dd1cc706b4ed5ba',
   comment0006: 'HRDB migration 0006: revokes every active session of a user whose is_active changes from true.',
   trigger0006: 'CREATE TRIGGER trg_users_revoke_sessions_on_deactivation AFTER UPDATE OF is_active ON public.users FOR EACH ROW WHEN (((old.is_active IS TRUE) AND (new.is_active IS NOT TRUE))) EXECUTE FUNCTION hrdb_auth.revoke_sessions_on_deactivation() [O]',
+  admins0007: '3ef48e8b42d81d3626bd8fc3d3a97cb7',
+  comment0007: 'HRDB migration 0007: at commit, users must be empty or have exactly two active admins.',
+  triggers0007: '61eb8c8ac83f4d6d635d0d1f9ee3ea5a',
 } as const;
 
-interface StateRow { guard_src: string; guard_comment: string; insert_policy: string; revoke_src: string; revoke_comment: string; revoke_trigger: string }
+interface StateRow {
+  guard_src: string; guard_comment: string; insert_policy: string; revoke_src: string; revoke_comment: string; revoke_trigger: string;
+  admins_src: string; admins_comment: string; admins_triggers: string;
+}
 
 async function readMigrationState(): Promise<StateRow> {
   const client = await app.db.connect();
@@ -113,7 +121,11 @@ async function readMigrationState(): Promise<StateRow> {
              coalesce((SELECT obj_description(p.oid, 'pg_proc') FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
                         WHERE n.nspname = 'hrdb_auth' AND p.proname = 'revoke_sessions_on_deactivation'), '') AS revoke_comment,
              coalesce((SELECT pg_get_triggerdef(oid) || ' [' || tgenabled::text || ']' FROM pg_trigger
-                        WHERE tgname = 'trg_users_revoke_sessions_on_deactivation'), '') AS revoke_trigger`);
+                        WHERE tgname = 'trg_users_revoke_sessions_on_deactivation'), '') AS revoke_trigger,
+             coalesce((SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.enforce_two_active_admins()')), '') AS admins_src,
+             coalesce(obj_description(to_regprocedure('public.enforce_two_active_admins()'), 'pg_proc'), '') AS admins_comment,
+             coalesce((SELECT md5(string_agg(pg_get_triggerdef(oid) || ' [' || tgenabled::text || ']', E'\n' ORDER BY tgname))
+                         FROM pg_trigger WHERE tgname LIKE 'trg_users_two_active_admins%'), '') AS admins_triggers`);
     return rows[0]!;
   } finally {
     await client.query('ROLLBACK').catch(() => undefined);
@@ -135,11 +147,21 @@ function sessionRevocationVersion(s: StateRow): string {
   return `partial or not the reviewed version (function ${s.revoke_src || 'missing'}, trigger ${s.revoke_trigger ? 'present' : 'missing'})`;
 }
 
+/** 'absent' | '0007' for the two-active-admins rule, or a description of what is wrong. */
+function adminRuleVersion(s: StateRow): string {
+  if (s.admins_src === '' && s.admins_comment === '' && s.admins_triggers === '') return 'absent';
+  if (s.admins_src === PINS.admins0007 && s.admins_comment === PINS.comment0007 && s.admins_triggers === PINS.triggers0007) return '0007';
+  return `partial or not the reviewed version (function ${s.admins_src || 'missing'}, triggers ${s.admins_triggers || 'missing'})`;
+}
+
 describe('hrdb27 migration state (read-only)', () => {
   const expected = process.env.HRDB_EXPECTED_MIGRATION || '0006'; // unset or empty: hrdb27's recorded state
-  const want = { '0004': ['0004', 'absent'], '0005': ['0005', 'absent'], '0006': ['0005', '0006'] }[expected];
+  const want = {
+    '0004': ['0004', 'absent', 'absent'], '0005': ['0005', 'absent', 'absent'],
+    '0006': ['0005', '0006', 'absent'], '0007': ['0005', '0006', '0007'],
+  }[expected];
 
-  it('HRDB_EXPECTED_MIGRATION is 0004, 0005 or 0006', () => {
+  it('HRDB_EXPECTED_MIGRATION is 0004, 0005, 0006 or 0007', () => {
     expect(want, `HRDB_EXPECTED_MIGRATION=${expected}`).toBeDefined();
   });
 
@@ -149,5 +171,9 @@ describe('hrdb27 migration state (read-only)', () => {
 
   it(`session revocation on deactivation is ${want?.[1] === '0006' ? 'exactly the reviewed 0006 version' : 'wholly absent (0006 not applied)'}`, async () => {
     expect(sessionRevocationVersion(await readMigrationState())).toBe(want?.[1]);
+  });
+
+  it(`the two-active-admins rule is ${want?.[2] === '0007' ? 'exactly the reviewed 0007 version' : 'wholly absent (0007 not applied)'}`, async () => {
+    expect(adminRuleVersion(await readMigrationState())).toBe(want?.[2]);
   });
 });

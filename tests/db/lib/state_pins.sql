@@ -4,7 +4,9 @@
 -- ACLs are compared as effective privileges: a NULL ACL counts as the owner default (acldefault),
 -- so an explicit ACL equal to the default (as on live hrdb_auth.sessions) matches a restored copy.
 -- The expected values live in the tests (contact_ownership_0005_test.sql,
--- session_revocation_0006_test.sql), not here.
+-- session_revocation_0006_test.sql), not here. Migration 0007's own function and triggers are
+-- excluded from the "everything else" pins, so the 0005/0006 tests stay valid once 0007 is applied;
+-- 0007 is pinned and tested by admin_invariant_0007_test.sql.
 
 SET LOCAL search_path = pg_catalog, pg_temp;
 SELECT
@@ -30,11 +32,13 @@ SELECT
                          ',' ORDER BY n.nspname, p.proname, pg_get_function_identity_arguments(p.oid)))
      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname IN ('public', 'hrdb_auth')
-      AND p.proname NOT IN ('contacts_write_guard', 'revoke_sessions_on_deactivation')) AS other_functions,
+      AND p.proname NOT IN ('contacts_write_guard', 'revoke_sessions_on_deactivation',
+                            'enforce_two_active_admins')) AS other_functions,  -- 0007's own, tested by admin_invariant_0007_test.sql
   (SELECT md5(string_agg(t.tgrelid::regclass::text || '|' || pg_get_triggerdef(t.oid) || '|' || t.tgenabled::text,
                          ',' ORDER BY t.tgrelid::regclass::text, t.tgname))
      FROM pg_trigger t JOIN pg_class tc ON tc.oid = t.tgrelid
     WHERE NOT t.tgisinternal AND t.tgname <> 'trg_users_revoke_sessions_on_deactivation'
+      AND t.tgname NOT LIKE 'trg\_users\_two\_active\_admins\_%'  -- 0007's own three triggers
       AND tc.relpersistence <> 't') AS other_triggers,  -- temporary tables (the test's commit lock) excluded
   (SELECT md5(string_agg(n.nspname || '.' || c.relname || '|' || coalesce(c.relacl, acldefault((CASE c.relkind WHEN 'S' THEN 's' ELSE 'r' END)::"char", c.relowner))::text
                          || '|' || c.relrowsecurity

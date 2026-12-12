@@ -74,6 +74,7 @@ describe('OpenAPI: users and teams', () => {
   it.each([
     ['/api/users', 'get', '200'], ['/api/users', 'post', '201'], ['/api/users/{id}', 'get', '200'], ['/api/users/{id}', 'patch', '200'],
     ['/api/teams', 'get', '200'], ['/api/teams', 'post', '201'], ['/api/teams/{id}', 'get', '200'], ['/api/teams/{id}', 'patch', '200'],
+    ['/api/admin-replacements', 'post', '200'],
   ])('%s %s declares a %s response schema without internal fields', (path, method, status) => {
     const schema = doc.paths[path]![method]!.responses?.[status]?.content?.['application/json']?.schema;
     expect(schema, `${method} ${path}`).toBeDefined();

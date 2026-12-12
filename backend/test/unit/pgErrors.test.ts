@@ -52,8 +52,15 @@ describe('translateDbError', () => {
     ['An assigned team ED cannot be deactivated or have their role changed. Reassign the team ED first.', 409, 'ed_locked'],
     ['A team must be assigned to an active user with the ED role.', 422, 'invalid_team_ed'],
     ['The assigned ED user does not exist.', 422, 'invalid_team_ed'],
+    ['HRDB requires exactly two active admins (this change leaves 1)', 409, 'admin_invariant'],
+    ['HRDB requires exactly two active admins (this change leaves 3)', 409, 'admin_invariant'],
   ])('P0001 "%s" -> %s %s', (message, statusCode, code) => {
     expect(translateDbError(dbError('P0001', message))).toMatchObject({ statusCode, code });
+  });
+
+  it('the two-admins refusal (0007) never repeats the database text', () => {
+    const e = translateDbError(dbError('P0001', 'HRDB requires exactly two active admins (this change leaves 1)'));
+    expect(e!.message).not.toMatch(/leaves|\(/);
   });
 
   it('an unknown P0001 message stays a 500', () => {

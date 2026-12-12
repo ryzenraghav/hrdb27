@@ -1,81 +1,147 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { createContact, updateContact } from '../../api/contacts'
-import { ApiError } from '../../api/mockDb'
-import { INTERNSHIP_OPTIONS, INTERVIEW_MODES, TRANSPORT_OPTIONS } from '../../lib/constants'
-import type { ContactInput, ContactRow, FieldErrors, User } from '../../lib/types'
+import { isApiError } from '../../api/http'
+import { useCurrentUser } from '../../context/AuthContext'
+import { INTERVIEW_MODES, TRANSPORTS, type InterviewMode, type Transport } from '../../lib/constants'
+import { displayName } from '../../lib/format'
+import { editableContactFields } from '../../lib/permissions'
+import type { Contact, ContactCreateInput, ContactField, ContactPatch, User } from '../../lib/types'
 import { Button } from '../ui/Button'
 import { Field, Input, Select, Textarea } from '../ui/Field'
 import { Modal } from '../ui/Modal'
 import { useToast } from '../ui/Toast'
 
-const EMPTY: ContactInput = {
-  hr_name: '',
+/** What the form edits, as typed (empty strings for empty text boxes). */
+interface FormValues {
+  hrName: string
+  company: string
+  phone: string
+  email: string
+  interviewMode: InterviewMode | ''
+  hrCount: number
+  transport: Transport | ''
+  internship: boolean
+  address: string
+}
+
+const EMPTY: FormValues = {
+  hrName: '',
+  company: '',
   phone: '',
   email: '',
-  company: '',
-  interview_mode: null,
-  hr_count: 1,
-  transport: null,
-  internship: null,
+  interviewMode: '',
+  hrCount: 1,
+  transport: '',
+  internship: false,
   address: '',
+}
+
+function fromContact(c: Contact): FormValues {
+  return {
+    hrName: c.hrName,
+    company: c.company,
+    phone: c.phone,
+    email: c.email ?? '',
+    interviewMode: c.interviewMode ?? '',
+    hrCount: c.hrCount,
+    transport: c.transport ?? '',
+    internship: c.internship,
+    address: c.address ?? '',
+  }
+}
+
+/** The values in the backend's shape: trimmed, with empty optional text sent as null. */
+function toBody(v: FormValues) {
+  return {
+    hrName: v.hrName.trim(),
+    company: v.company.trim(),
+    phone: v.phone.trim(),
+    email: v.email.trim() || null,
+    interviewMode: v.interviewMode || null,
+    hrCount: v.hrCount,
+    transport: v.transport || null,
+    internship: v.internship,
+    address: v.address.trim() || null,
+  } satisfies ContactCreateInput
+}
+
+/** Only the fields this role may change that actually changed (the backend rejects other fields). */
+function changedFields(before: Contact, values: FormValues, editable: readonly ContactField[]): ContactPatch {
+  const after = toBody(values)
+  const patch: Record<string, unknown> = {}
+  for (const key of Object.keys(after) as (keyof typeof after)[]) {
+    if (editable.includes(key) && after[key] !== before[key]) patch[key] = after[key]
+  }
+  return patch as ContactPatch
 }
 
 interface Props {
   open: boolean
   onClose: () => void
-  onSaved: (c: ContactRow) => void
-  contact?: ContactRow | null // given = edit mode, empty = add mode
-  owners?: User[] // ED/Admin: choose who owns a NEW contact
+  onSaved: (c: Contact) => void
+  contact?: Contact | null // given = edit mode, empty = add mode
+  /** ED/Admin: who may own a NEW contact (the backend requires an owner from them). */
+  owners?: User[]
   defaultOwnerId?: string
 }
 
-/** Add / edit contact form in a popup. */
+/** Add / edit contact form in a popup (POST /api/contacts, PATCH /api/contacts/:id). */
 export function ContactFormModal({ open, onClose, onSaved, contact, owners, defaultOwnerId }: Props) {
-  const [values, setValues] = useState<ContactInput>(EMPTY)
-  const [ownerId, setOwnerId] = useState(defaultOwnerId ?? '')
-  const [errors, setErrors] = useState<FieldErrors>({})
+  const me = useCurrentUser()
+  const [values, setValues] = useState<FormValues>(EMPTY)
+  // The owner the user picked in this session of the form; null = use the page's suggestion.
+  const [ownerPick, setOwnerPick] = useState<string | null>(null)
+  const [errors, setErrors] = useState<Record<string, string | undefined>>({})
   const [saving, setSaving] = useState(false)
   const toast = useToast()
   const editing = !!contact
+  const editable = editableContactFields(me.role)
+  const needsOwner = me.role !== 'member'
+  // Fields this role cannot change on an existing contact are shown but locked.
+  const locked = (key: ContactField) => editing && !editable.includes(key)
 
   // Fill the form whenever it opens.
   useEffect(() => {
     if (!open) return
     setErrors({})
-    setOwnerId(defaultOwnerId ?? '')
-    setValues(
-      contact
-        ? {
-            hr_name: contact.hr_name,
-            phone: contact.phone,
-            email: contact.email ?? '',
-            company: contact.company,
-            interview_mode: contact.interview_mode,
-            hr_count: contact.hr_count,
-            transport: contact.transport,
-            internship: contact.internship,
-            address: contact.address ?? '',
-          }
-        : EMPTY,
-    )
-  }, [open, contact, defaultOwnerId])
+    setValues(contact ? fromContact(contact) : EMPTY)
+    setOwnerPick(null)
+  }, [open, contact])
+
+  // Until the user picks, preselect the page's suggested owner when it is one they may pick (the list may load late).
+  const suggestedOwner = defaultOwnerId && owners?.some((u) => u.id === defaultOwnerId) ? defaultOwnerId : ''
+  const ownerId = ownerPick ?? suggestedOwner
 
   // One helper to update any field: set('company', 'Zoho')
-  function set<K extends keyof ContactInput>(key: K, value: ContactInput[K]) {
+  function set<K extends keyof FormValues>(key: K, value: FormValues[K]) {
     setValues((v) => ({ ...v, [key]: value }))
     setErrors((e) => ({ ...e, [key]: undefined })) // clear that field's error while typing
   }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault() // stop the browser from reloading the page
+    if (!editing && needsOwner && !ownerId) {
+      setErrors({ ownerId: 'Choose who owns this contact.' })
+      return
+    }
+    let saved: Contact
     setSaving(true)
     try {
-      const saved = editing ? await updateContact(contact.id, values) : await createContact(values, ownerId || undefined)
+      if (editing) {
+        const patch = changedFields(contact, values, editable)
+        if (Object.keys(patch).length === 0) {
+          onClose()
+          return
+        }
+        saved = await updateContact(contact.id, patch)
+      } else {
+        saved = await createContact({ ...toBody(values), ...(needsOwner ? { ownerId } : {}) })
+      }
       toast.success(editing ? 'Contact updated' : 'Contact added')
       onSaved(saved)
       onClose()
     } catch (err) {
-      if (err instanceof ApiError && err.fieldErrors) setErrors(err.fieldErrors as FieldErrors)
+      if (isApiError(err) && err.fieldErrors) setErrors(err.fieldErrors)
       else toast.error((err as Error).message)
     } finally {
       setSaving(false)
@@ -101,59 +167,59 @@ export function ContactFormModal({ open, onClose, onSaved, contact, owners, defa
       }
     >
       <form id="contact-form" onSubmit={handleSubmit} className="grid gap-4 sm:grid-cols-2" noValidate>
-        <Field label="HR name" htmlFor="hr_name" required error={errors.hr_name}>
-          <Input id="hr_name" value={values.hr_name} onChange={(e) => set('hr_name', e.target.value)} invalid={!!errors.hr_name} autoFocus />
+        <Field label="HR name" htmlFor="hrName" required error={errors.hrName} hint={locked('hrName') ? 'Only your ED or an admin can change this.' : undefined}>
+          <Input id="hrName" value={values.hrName} onChange={(e) => set('hrName', e.target.value)} invalid={!!errors.hrName} disabled={locked('hrName')} maxLength={150} autoFocus={!editing} />
         </Field>
-        <Field label="Company" htmlFor="company" required error={errors.company}>
-          <Input id="company" value={values.company} onChange={(e) => set('company', e.target.value)} invalid={!!errors.company} />
+        <Field label="Company" htmlFor="company" required error={errors.company} hint={locked('company') ? 'Only your ED or an admin can change this.' : undefined}>
+          <Input id="company" value={values.company} onChange={(e) => set('company', e.target.value)} invalid={!!errors.company} disabled={locked('company')} maxLength={200} />
         </Field>
-        <Field label="Phone" htmlFor="phone" required error={errors.phone} hint="10 digits. Spaces, dashes and +91 are fine.">
-          <Input id="phone" type="tel" inputMode="tel" value={values.phone} onChange={(e) => set('phone', e.target.value)} invalid={!!errors.phone} />
+        <Field label="Phone" htmlFor="phone" required error={errors.phone} hint={locked('phone') ? 'Only your ED or an admin can change this.' : 'Digits, spaces, +, -, ( ) and dots.'}>
+          <Input id="phone" type="tel" inputMode="tel" value={values.phone} onChange={(e) => set('phone', e.target.value)} invalid={!!errors.phone} disabled={locked('phone')} maxLength={30} />
         </Field>
-        <Field label="Email" htmlFor="email" error={errors.email}>
-          <Input id="email" type="email" value={values.email ?? ''} onChange={(e) => set('email', e.target.value)} invalid={!!errors.email} />
+        <Field label="Email" htmlFor="email" error={errors.email} hint={locked('email') ? 'Only your ED or an admin can change this.' : undefined}>
+          <Input id="email" type="email" value={values.email} onChange={(e) => set('email', e.target.value)} invalid={!!errors.email} disabled={locked('email')} />
         </Field>
-        <Field label="Interview mode" htmlFor="interview_mode">
-          <Select id="interview_mode" value={values.interview_mode ?? ''} onChange={(e) => set('interview_mode', (e.target.value || null) as ContactInput['interview_mode'])}>
+        <Field label="Interview mode" htmlFor="interviewMode" error={errors.interviewMode}>
+          <Select id="interviewMode" value={values.interviewMode} onChange={(e) => set('interviewMode', e.target.value as FormValues['interviewMode'])}>
             <option value="">Not decided</option>
             {INTERVIEW_MODES.map((o) => (
               <option key={o}>{o}</option>
             ))}
           </Select>
         </Field>
-        <Field label="HR count" htmlFor="hr_count" error={errors.hr_count}>
-          <Input id="hr_count" type="number" min={1} value={values.hr_count} onChange={(e) => set('hr_count', parseInt(e.target.value, 10) || 0)} invalid={!!errors.hr_count} />
+        <Field label="HR count" htmlFor="hrCount" error={errors.hrCount}>
+          <Input id="hrCount" type="number" min={1} max={10000} value={values.hrCount} onChange={(e) => set('hrCount', parseInt(e.target.value, 10) || 0)} invalid={!!errors.hrCount} />
         </Field>
-        <Field label="Transport" htmlFor="transport">
-          <Select id="transport" value={values.transport ?? ''} onChange={(e) => set('transport', (e.target.value || null) as ContactInput['transport'])}>
+        <Field label="Transport" htmlFor="transport" error={errors.transport}>
+          <Select id="transport" value={values.transport} onChange={(e) => set('transport', e.target.value as FormValues['transport'])}>
             <option value="">Not decided</option>
-            {TRANSPORT_OPTIONS.map((o) => (
+            {TRANSPORTS.map((o) => (
               <option key={o}>{o}</option>
             ))}
           </Select>
         </Field>
-        <Field label="Internship" htmlFor="internship">
-          <Select id="internship" value={values.internship ?? ''} onChange={(e) => set('internship', (e.target.value || null) as ContactInput['internship'])}>
-            <option value="">Not decided</option>
-            {INTERNSHIP_OPTIONS.map((o) => (
-              <option key={o}>{o}</option>
-            ))}
+        <Field label="Internship offered" htmlFor="internship">
+          <Select id="internship" value={values.internship ? 'yes' : 'no'} onChange={(e) => set('internship', e.target.value === 'yes')}>
+            <option value="no">No</option>
+            <option value="yes">Yes</option>
           </Select>
         </Field>
-        {!editing && owners && owners.length > 0 && (
-          <Field label="Assign to" htmlFor="owner">
-            <Select id="owner" value={ownerId} onChange={(e) => setOwnerId(e.target.value)}>
-              {owners.map((u) => (
+        {!editing && needsOwner && (
+          <Field label="Assign to" htmlFor="ownerId" required error={errors.ownerId} hint={me.role === 'ed' ? 'An active member of your team.' : 'An active member or ED.'}>
+            <Select id="ownerId" value={ownerId} onChange={(e) => (setOwnerPick(e.target.value), setErrors((x) => ({ ...x, ownerId: undefined })))} invalid={!!errors.ownerId}>
+              <option value="">Choose…</option>
+              {(owners ?? []).map((u) => (
                 <option key={u.id} value={u.id}>
-                  {u.name}
+                  {displayName(u)}
+                  {u.role === 'ed' ? ' (ED)' : ''}
                 </option>
               ))}
             </Select>
           </Field>
         )}
         <div className="sm:col-span-2">
-          <Field label="Address" htmlFor="address">
-            <Textarea id="address" value={values.address ?? ''} onChange={(e) => set('address', e.target.value)} />
+          <Field label="Address" htmlFor="address" error={errors.address}>
+            <Textarea id="address" value={values.address} onChange={(e) => set('address', e.target.value)} />
           </Field>
         </div>
       </form>

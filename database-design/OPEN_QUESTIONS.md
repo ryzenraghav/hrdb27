@@ -4,6 +4,8 @@ Business rules the spec doesn't settle, plus every place where this design depar
 
 **Status on 2026-12-05: every question is settled.** On that date you approved every New and Revised recommendation (Q-12, Q-18, Q-44 to Q-59). Q-1, Q-33, Q-38 and Q-41 were decided on 2026-12-04, and everything else is Baseline. A ⚠ in the other documents now only marks where a decision applies. Any item can still be reopened by adding a `**Decision:**` line.
 
+**Revised on 2026-12-12: Q-18 is now exactly two active Admins, a permanent rule** (approved 2026-12-12; see Q-18 below). This replaces "exactly one (spec)" everywhere, and the user capacity is now 92.
+
 **How to decide:** write `**Decision:** …` under a question. Without that line, the status in the register applies.
 
 **Blocks** = the latest point the answer is needed: **P0** before the first migration · **P1/P2/P3** before that phase · **Ops** before launch.
@@ -40,7 +42,7 @@ Business rules the spec doesn't settle, plus every place where this design depar
 | Q-15 | Deactivating an owner of contacts | Deactivate + handover in one step | P3 | Baseline |
 | Q-16 | Member moves team | Contacts follow the owner | P3 | Baseline |
 | Q-17 | 14-member cap | Hard limit, members only | P0 | Baseline |
-| Q-18 | Number of Admins | **Exactly one (spec)** | P0 | **Approved** 2026-12-05 |
+| Q-18 | Number of Admins | **Exactly two active Admins, always** (permanent invariant) | P0 | **Approved** 2026-12-05 · **revised and approved** 2026-12-12 |
 | Q-19 | Changing a team's ED | Admin chooses the old ED's fate | P3 | Baseline |
 | Q-20 | Deleting/archiving teams | Never delete | P3 | Baseline |
 | Q-21 | ED's own contacts in graphs | Yes, extra bar + totals | P2 | Baseline |
@@ -96,13 +98,13 @@ These four were "Information needed". You answered them on 2026-12-04. Q-57 to Q
 Effect on the design:
 - **No schema change.** The number of teams isn't hard-coded anywhere. `users_one_active_ed_per_team` already allows at most one active ED per team.
 - "Exactly one ED per team" is checked by the seed (Q-58) and by a health-check query (`USER_SEEDING.md` §7). It is not a permanent constraint: requiring an ED at every moment would block changing a team's ED (Q-19) and ed → member (Q-51), which both pass through a moment with no ED.
-- Capacity: at most 6 × (1 ED + 14 members) + 1 Admin = **91 active users**. The Admin team graph has 6 bars.
+- Capacity: at most 6 × (1 ED + 14 members) + 2 Admins = **92 active users** (Q-18, revised 2026-12-12). The Admin team graph has 6 bars.
 
 **Q-41 · Initial user seeding** — *P0* · **Decided**
 **Decision:** use a CSV with the columns `email, name, role, team`. The seed process validates every record before creating any user. It prevents duplicate emails and invalid team or role assignments.
 (Not adopted: (b) emails only, with names filled in from Google at first login.)
 Effect on the design:
-- **No schema change.** Existing constraints back up the seed's own validation: `users_email_key`, the email format CHECK, `users_role_team_ck`, the FK to `teams`, the one-ED and one-Admin indexes, and the team-capacity trigger.
+- **No schema change.** Existing constraints back up the seed's own validation: `users_email_key`, the email format CHECK, `users_role_team_ck`, the FK to `teams`, the one-ED index, the team-capacity trigger and, once migration 0007 is applied, the two-active-Admins rule (Q-18).
 - The validation rules, procedure and health checks are in `USER_SEEDING.md`. The remaining details are in Q-58.
 
 **Q-58 · User-seeding details** — *P0* · **Approved** 2026-12-05. Each item lists the recommendation first.
@@ -119,7 +121,7 @@ Effect on the design:
   - (a) **Required.** Names show on profile pages and graphs from day one.
   - (b) Optional, filled in from Google at first login.
 - **Completeness of the initial seed**
-  - (a) **Each of the 6 teams has exactly one ED, and the file has exactly one Admin** (Q-1, Q-18).
+  - (a) **Each of the 6 teams has exactly one ED, and the file has exactly two Admins** (Q-1, Q-18 revised 2026-12-12).
   - (b) Allow gaps. Some teams launch without an ED.
 - **Dry run**
   - (a) **Provide a validate-only mode** that produces the report without writing anything.
@@ -282,7 +284,7 @@ Restore: (a) **Admin only** → controlled; (b) ED too → faster, more risk.
 - B. Member requests, ED approves → new Member power, inbox, notifications, pending states, `transfer_items`.
 - C. ED requests cross-team, Admin approves → widens ED scope beyond the spec.
 - D. Destination accepts → moves can stall; needs expiry.
-- E. Two-person rule → impossible for Admin moves (single Admin).
+- E. Two-person rule → possible for Admin moves since Q-18 was revised (two Admins), but not in the spec and not built.
 - **Recommendation: A.**
 
 **Q-13 · Reason for a move** — *P2*
@@ -319,10 +321,29 @@ Can an ED hand over within the team? It's just a bulk reassign the ED already ha
 - (b) Soft guideline → flexible, unchecked.
 - (c) Per-team limit column → flexible and enforced; one more column.
 
-**Q-18 · Number of Admins (Revised)** — *P0*. The spec says "Decided: one Admin". The first review's recommendation of a backup Admin contradicted that decided item, so it's revised.
-- (a) **Exactly one active Admin (spec)** → matches the decision. Risk: if the account is lost, recovery is done by developers in the database (`hrdb.system_actor` + `system.maintenance` audit entry).
-- (b) Allow a backup Admin → no lock-out risk; deviates from a decided spec item.
-- In both: the last active Admin can't be deactivated or demoted.
+**Q-18 · Number of Admins (Revised twice)** — *P0*. The spec said "Decided: one Admin", and on 2026-12-05 the register followed it.
+
+**Decision (approved 2026-12-12):** HRDB must **always have exactly two active Admins**. This is a permanent application and database invariant, not a seed-time check. Superseded: "exactly one (spec)" and the 91-user capacity.
+- **Who.** One Admin is the official FORESE club Google Workspace account and one is a personal SVCE Workspace account, both `@svce.ac.in`. They have identical permissions, no team and no contacts.
+- **Sign-in.** Each Admin signs in independently with their own Google account. There is no shared login, and the existing Workspace domain restriction (`@svce.ac.in`, `hd` claim) is unchanged.
+- **What is refused.** No change may leave a number of active Admins other than two:
+  - adding a third active Admin, or promoting a member or ED on their own;
+  - deactivating, demoting or deleting an Admin on their own;
+  - reactivating a replaced Admin.
+
+  An Admin can never demote or deactivate themselves.
+- **Replacement.** Replacement is the only way to change who the Admins are. It is one atomic operation, `POST /api/admin-replacements` with `{ outgoingAdminId, replacementUserId }`, which:
+  - must be called by the *other* Admin;
+  - promotes an active member, or an active ED who leads no team, to Admin with no team;
+  - deactivates the outgoing Admin, whose sessions are revoked by migration 0006.
+
+  Both changes happen in one transaction. If anything fails, both original Admins stay exactly as they were.
+- **Enforcement in the database (migration 0007, proposed, not yet applied to `hrdb27`).**
+  - Three deferred constraint triggers on `users` (insert; update of role or is_active; delete of an Admin) check at COMMIT that `users` is empty or has exactly two active Admins.
+  - The check takes a transaction advisory lock (key 2026121207), so two concurrent transactions can't each see a stale count. Changes to `users` at REPEATABLE READ are refused because their snapshot could miss a concurrent commit; READ COMMITTED (the backend) and SERIALIZABLE are allowed.
+  - The empty state is allowed so that the initial seed can insert both Admins in the same transaction as everyone else.
+- **Enforcement in the backend.** `users.service.ts` refuses single changes with 409 `admin_replacement_required` before the database sees them. A change that slips past it is still refused at COMMIT and reported as 409 `admin_invariant`.
+- **Lost account.** If one Admin's account is lost, the other Admin replaces it. If both are lost at once, a developer recovers in the database as `postgres`, under the backup and recovery procedure, within one transaction that still ends with two active Admins.
 
 **Q-19 · Changing a team's ED** — *P3*. Old ED becomes:
 - (a) **Admin's choice in the same action**: member of the team (needs a free slot), moved, or deactivated (with handover) → flexible, one transaction.
@@ -343,10 +364,10 @@ Their own contacts stay with them unless a handover is chosen.
 
 **Q-51 · Role-change rules** — *P0*
 - (a) **Guarded:**
-  - → admin only if the user owns no contacts and no other active Admin exists;
+  - → admin only through an Admin replacement (Q-18, 2026-12-12), and only if the user owns no contacts;
   - member → ed only if the team has no active ED;
   - ed → member allowed (team left without an ED until reassigned);
-  - the last Admin can't be demoted.
+  - an Admin is never demoted or deactivated on their own; there are always exactly two (Q-18).
   → no orphaned or Admin-owned contacts.
 - (b) Free changes, cleaned up manually → risks breaking "Admin has no contacts" and "one ED per team" until fixed.
 

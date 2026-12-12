@@ -1,8 +1,8 @@
 import { useEffect, useState } from 'react'
-import { updateStatus } from '../../api/contacts'
+import { updateContact } from '../../api/contacts'
 import { STATUSES, type Status } from '../../lib/constants'
 import { todayISO } from '../../lib/format'
-import type { ContactRow } from '../../lib/types'
+import type { Contact, MemberContactPatch } from '../../lib/types'
 import { Button } from '../ui/Button'
 import { Field, Input, Select, Textarea } from '../ui/Field'
 import { Modal } from '../ui/Modal'
@@ -10,15 +10,19 @@ import { useToast } from '../ui/Toast'
 import { StatusBadge } from './StatusBadge'
 
 interface Props {
-  contact: ContactRow | null // null = closed
+  contact: Contact | null // null = closed
   onClose: () => void
-  onSaved: (c: ContactRow) => void
+  onSaved: (c: Contact) => void
 }
 
-/** Change a contact's status, with an optional note (and a follow-up date for "Call postponed"). */
+/**
+ * Change a contact's status, its follow-up date (for "Call postponed") and its notes, in one
+ * PATCH /api/contacts/:id. Every role may change these fields. The database records the status
+ * change in the history by itself.
+ */
 export function StatusDialog({ contact, onClose, onSaved }: Props) {
   const [status, setStatus] = useState<Status>('Not contacted')
-  const [note, setNote] = useState('')
+  const [notes, setNotes] = useState('')
   const [followUp, setFollowUp] = useState('')
   const [saving, setSaving] = useState(false)
   const toast = useToast()
@@ -26,17 +30,33 @@ export function StatusDialog({ contact, onClose, onSaved }: Props) {
   useEffect(() => {
     if (contact) {
       setStatus(contact.status)
-      setNote('')
-      setFollowUp(contact.follow_up_date ?? '')
+      setNotes(contact.notes ?? '')
+      setFollowUp(contact.followUpDate ?? '')
     }
   }, [contact])
 
+  /** Only what changed. Moving to a status other than "Call postponed" clears the follow-up date. */
+  function patch(c: Contact): MemberContactPatch {
+    const p: MemberContactPatch = {}
+    if (status !== c.status) p.status = status
+    if (status !== c.status || status === 'Call postponed') {
+      const date = status === 'Call postponed' ? followUp || null : null
+      if (date !== c.followUpDate) p.followUpDate = date
+    }
+    const n = notes.trim() || null
+    if (n !== c.notes) p.notes = n
+    return p
+  }
+
+  const changes = contact ? patch(contact) : {}
+  const unchanged = Object.keys(changes).length === 0
+
   async function save() {
-    if (!contact) return
+    if (!contact || unchanged) return
     setSaving(true)
     try {
-      const updated = await updateStatus(contact.id, status, note, status === 'Call postponed' ? followUp || null : null)
-      toast.success(`Status changed to "${status}"`)
+      const updated = await updateContact(contact.id, changes)
+      toast.success(changes.status ? `Status changed to "${changes.status}"` : 'Contact updated')
       onSaved(updated)
       onClose()
     } catch (e) {
@@ -51,13 +71,13 @@ export function StatusDialog({ contact, onClose, onSaved }: Props) {
       open={!!contact}
       onClose={onClose}
       title="Update status"
-      description={contact ? `${contact.hr_name} · ${contact.company}` : undefined}
+      description={contact ? `${contact.hrName} · ${contact.company}` : undefined}
       footer={
         <>
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button onClick={save} loading={saving} disabled={status === contact?.status && !note.trim()}>
+          <Button onClick={save} loading={saving} disabled={unchanged}>
             Save
           </Button>
         </>
@@ -76,12 +96,12 @@ export function StatusDialog({ contact, onClose, onSaved }: Props) {
             </Select>
           </Field>
           {status === 'Call postponed' && (
-            <Field label="Follow up on" htmlFor="follow_up" hint="You'll see this on your dashboard on that day.">
-              <Input id="follow_up" type="date" min={todayISO()} value={followUp} onChange={(e) => setFollowUp(e.target.value)} />
+            <Field label="Follow up on" htmlFor="followUpDate" hint="You'll see this on your dashboard on that day.">
+              <Input id="followUpDate" type="date" min={todayISO()} value={followUp} onChange={(e) => setFollowUp(e.target.value)} />
             </Field>
           )}
-          <Field label="Note (optional)" htmlFor="note">
-            <Textarea id="note" placeholder="e.g. Asked to call back after 4pm" value={note} onChange={(e) => setNote(e.target.value)} />
+          <Field label="Notes" htmlFor="notes" hint="Kept on the contact and replaces the earlier notes. The status change itself is recorded in the history.">
+            <Textarea id="notes" placeholder="e.g. Asked to call back after 4pm" value={notes} onChange={(e) => setNotes(e.target.value)} />
           </Field>
         </div>
       )}

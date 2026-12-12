@@ -6,14 +6,19 @@ import { ContactTable } from '../../components/contacts/ContactTable'
 import { StatusDialog } from '../../components/contacts/StatusDialog'
 import { Button } from '../../components/ui/Button'
 import { PageHeader } from '../../components/ui/Card'
-import { useProfile } from '../../context/AuthContext'
-import type { ContactRow } from '../../lib/types'
+import { useCurrentUser } from '../../context/AuthContext'
+import { useAssignableOwners } from '../../hooks/useAssignableOwners'
+import type { Contact } from '../../lib/types'
 
-/** "My contacts": the logged-in person's own contacts (Member and ED). */
+/**
+ * "My contacts": the logged-in person's own contacts (Member and ED).
+ * A member owns what they add; the backend makes an ED give a new contact to a member of their team.
+ */
 export default function MyContacts() {
-  const profile = useProfile()
+  const me = useCurrentUser()
+  const owners = useAssignableOwners()
   const [adding, setAdding] = useState(false)
-  const [statusFor, setStatusFor] = useState<ContactRow | null>(null)
+  const [statusFor, setStatusFor] = useState<Contact | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const refresh = () => setReloadKey((k) => k + 1)
 
@@ -40,9 +45,9 @@ export default function MyContacts() {
         }
       />
 
-      <ContactTable ownerId={profile.id} onStatusClick={setStatusFor} reloadKey={reloadKey} emptyAction={addButton} />
+      <ContactTable ownerId={me.id} onStatusClick={setStatusFor} reloadKey={reloadKey} emptyAction={addButton} />
 
-      <ContactFormModal open={adding} onClose={() => setAdding(false)} onSaved={refresh} />
+      <ContactFormModal open={adding} onClose={() => setAdding(false)} onSaved={refresh} owners={me.role === 'member' ? undefined : (owners.data ?? [])} />
       <StatusDialog contact={statusFor} onClose={() => setStatusFor(null)} onSaved={refresh} />
     </>
   )

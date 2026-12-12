@@ -19,5 +19,7 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
+  // Named explicitly for the same OneDrive reason as tsconfig.app.json.
+  "files": ["vite.config.ts"],
   "include": ["vite.config.ts"]
 }

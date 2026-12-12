@@ -41,7 +41,10 @@ CREATE FUNCTION pg_temp.public_fingerprint() RETURNS text LANGUAGE sql AS $$
 $$;
 
 \ir fixtures/two_teams.sql
-SET CONSTRAINTS ALL IMMEDIATE;
+-- Name the constraint (not ALL): with migration 0007 applied, ALL would also make the two-admins
+-- rule immediate, and these fixtures deliberately hold one active and one inactive admin. The
+-- rule is checked at COMMIT, which this rolled-back test never reaches; 0007 has its own tests.
+SET CONSTRAINTS public.teams_ed_fk IMMEDIATE;
 
 SELECT set_config('hrdb_test.fp_before', pg_temp.public_fingerprint(), true) IS NOT NULL AS fingerprint_taken;
 SELECT set_config('hrdb_test.select_policies_before',

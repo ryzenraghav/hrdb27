@@ -74,6 +74,9 @@ export const apiRoutes: FastifyPluginAsync = async (root) => {
   app.patch('/users/:id', { ...auth, schema: { summary: "Change a user (admin)", description: "C4: a team's ED cannot be deactivated, demoted or moved here. C9: a linked account's email cannot change. Deactivating a user revokes all their sessions (C8).", tags: ['users'], params: IdParams, body: users.UserPatchBody, response: { 200: users.UserResponse } } }, (req) =>
     req.withActor((tx, actor) => users.updateUser(tx, actor, req.params.id, req.body)));
 
+  app.post('/admin-replacements', { ...auth, schema: { summary: "Replace an admin (admin)", description: "Q-18: HRDB always has exactly two active admins. In ONE transaction the replacement (an active member, or an active ED who leads no team) becomes an admin without a team and the outgoing admin is deactivated (their sessions are revoked, C8). Only the OTHER admin can be replaced. The database checks at commit that exactly two active admins remain; otherwise nothing changes.", tags: ['users'], body: users.AdminReplacementBody, response: { 200: users.AdminReplacementResponse } } }, (req) =>
+    req.withActor((tx, actor) => users.replaceAdmin(tx, actor, req.body)));
+
   // --- teams (B5 stage 3: response schemas; behaviour unchanged) ------------------------------
   app.get('/teams', { ...auth, schema: { summary: "List teams", description: "Member and ED: their own team; admin: all. Members see the ED as a label and `activeMembers: null`.", tags: ['teams'], response: { 200: teams.TeamListResponse } } }, (req) =>
     req.withActor((tx, actor) => teams.listTeams(tx, actor).then((items) => ({ items })), READ));

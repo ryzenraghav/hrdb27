@@ -22,5 +22,12 @@
     "erasableSyntaxOnly": true,
     "noFallthroughCasesInSwitch": true
   },
+  // Entry files are named explicitly as well as included. Inside OneDrive every synced file is a
+  // cloud placeholder (a reparse point), and TypeScript 7's native compiler skips those when it
+  // expands "include", which left it with no inputs (TS18003). Files named here, and everything
+  // they import, are opened directly and checked. scripts/check-ts-inputs.mjs (run by "build")
+  // fails if any source file under src/ is still not part of the program.
+  // src/api/uploads.ts is not imported by the app yet (only by the tests), so it is named too.
+  "files": ["src/main.tsx", "src/env.d.ts", "src/api/uploads.ts"],
   "include": ["src"]
 }

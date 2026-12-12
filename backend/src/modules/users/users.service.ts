@@ -3,7 +3,7 @@ import type { Actor, Role } from '../../authz/actor.js';
 import { requireRecordId } from '../../authz/lookups.js';
 import { assertCan } from '../../authz/policy.js';
 import type { TxClient } from '../../db/transaction.js';
-import { ConflictError, ForbiddenError, NotFoundError } from '../../lib/httpErrors.js';
+import { ConflictError, ForbiddenError, NotFoundError, UnprocessableError } from '../../lib/httpErrors.js';
 import { escapeLike, PageMeta, pageMeta, pageParams, queryBoolean } from '../../lib/listing.js';
 import { assertEdTeamConsistency } from '../teams/teams.service.js';
 
@@ -18,6 +18,12 @@ import { assertEdTeamConsistency } from '../teams/teams.service.js';
  * Linked Google accounts (C9): the email of a user whose Google identity is linked cannot be
  * changed here. The controlled process is documented in backend/README.md; nothing is ever
  * unlinked silently.
+ *
+ * Exactly two active admins (Q-18, approved 2026-12-12; migration 0007 enforces it in the database
+ * at COMMIT). So no single user change may create, remove, promote, demote, deactivate or
+ * reactivate an admin: those requests are refused with `admin_replacement_required`, and the only
+ * way to change who the admins are is replaceAdmin(), which swaps one admin for one active user in
+ * ONE transaction. Each admin signs in with their own Google Workspace account; nothing is shared.
  */
 
 const ROLE = z.enum(['member', 'ed', 'admin']);
@@ -165,9 +171,18 @@ function assertTeamRule(role: Role, teamId: string | null): void {
   }
 }
 
+/** Q-18: who the admins are changes only through replaceAdmin(), never through a single user change. */
+function adminReplacementRequired(): ConflictError {
+  return new ConflictError(
+    'admin_replacement_required',
+    'HRDB always has exactly two active admins. Use an admin replacement (POST /api/admin-replacements) to appoint a new admin in place of an existing one',
+  );
+}
+
 export async function createUser(tx: TxClient, actor: Actor, input: UserCreateInput): Promise<User> {
   assertCan(actor, 'user.manage');
   assertTeamRule(input.role, input.teamId);
+  if (input.role === 'admin') throw adminReplacementRequired();
   const { rows } = await tx.query<UserRow>(
     `INSERT INTO public.users AS u (name, email, role, team_id, is_active)
      VALUES ($1, $2, $3::public.user_role, $4, $5)
@@ -200,6 +215,12 @@ export async function updateUser(tx: TxClient, actor: Actor, id: string, patch: 
 
   const role: Role = patch.role ?? before.role;
   const isActive = patch.isActive ?? before.is_active;
+  // Q-18: an active admin stays an active admin, nobody becomes one, and an inactive admin is not
+  // reactivated, except through replaceAdmin(). (Renaming an admin, or changing a former admin's
+  // role while they stay inactive, does not change who the admins are.)
+  const wasActiveAdmin = before.role === 'admin' && before.is_active;
+  const isActiveAdmin = role === 'admin' && isActive;
+  if (wasActiveAdmin !== isActiveAdmin) throw adminReplacementRequired();
   // A user who stops being a member leaves their team in the same change (an ED's team comes only
   // from leading it); a team ED cannot change role or be deactivated at all.
   let teamId = patch.teamId === undefined ? before.team_id : patch.teamId?.toLowerCase() ?? null;
@@ -233,4 +254,68 @@ export async function updateUser(tx: TxClient, actor: Actor, id: string, patch: 
   if (after === undefined) throw new NotFoundError('not_found', 'User not found');
   await assertEdTeamConsistency(tx, { userIds: [userId], teamIds: [before.team_id, teamId].filter((t): t is string => t !== null) });
   return toUser(after);
+}
+
+// --- Admin replacement (Q-18) ------------------------------------------------------------------
+
+export const AdminReplacementBody = z.strictObject({
+  /** The admin who stops being an admin. Must be the OTHER admin: nobody removes their own access. */
+  outgoingAdminId: z.uuid(),
+  /** An active member, or an active ED who leads no team, who becomes the new admin. */
+  replacementUserId: z.uuid(),
+});
+export type AdminReplacementInput = z.output<typeof AdminReplacementBody>;
+export const AdminReplacementResponse = z.object({ outgoing: UserResponse, replacement: UserResponse });
+
+/**
+ * Replace one admin with another user, in ONE transaction (the caller's): the replacement becomes
+ * an admin without a team, and the outgoing admin is deactivated (keeping the admin role, so the
+ * record shows who they were; 0006 revokes their sessions). The database (0007) checks at COMMIT
+ * that exactly two active admins remain; if anything fails, nothing changes.
+ *
+ * Both rows are locked FOR UPDATE in id order before they are checked, so two replacements of the
+ * same admin cannot both succeed: the second waits, then finds the outgoing admin inactive.
+ */
+export async function replaceAdmin(
+  tx: TxClient, actor: Actor, input: AdminReplacementInput,
+): Promise<{ outgoing: User; replacement: User }> {
+  assertCan(actor, 'user.manage');
+  const outgoingId = input.outgoingAdminId.toLowerCase();
+  const replacementId = input.replacementUserId.toLowerCase();
+  if (outgoingId === actor.userId) {
+    throw new ForbiddenError('cannot_demote_self', 'You cannot replace yourself; the other admin must do it');
+  }
+  if (outgoingId === replacementId) {
+    throw new UnprocessableError('invalid_replacement', 'The replacement must be a different user from the outgoing admin');
+  }
+  const { rows } = await tx.query<UserRow & { leads_team: string | null }>(
+    `SELECT ${SELECT_LIST}, (SELECT t.id::text FROM public.teams t WHERE t.ed_id = u.id) AS leads_team
+       FROM public.users u WHERE u.id = ANY($1::uuid[]) ORDER BY u.id FOR UPDATE`,
+    [[outgoingId, replacementId]],
+  );
+  const outgoing = rows.find((r) => r.id === outgoingId);
+  const replacement = rows.find((r) => r.id === replacementId);
+  if (outgoing === undefined || replacement === undefined) throw new NotFoundError('not_found', 'User not found');
+  if (outgoing.role !== 'admin' || !outgoing.is_active) {
+    throw new ConflictError('not_an_active_admin', 'The outgoing user is not an active admin');
+  }
+  if (replacement.role === 'admin' || !replacement.is_active || replacement.leads_team !== null) {
+    throw new ConflictError(
+      'invalid_replacement',
+      'The replacement must be an active member, or an active ED who leads no team',
+    );
+  }
+
+  const promoted = await tx.query<UserRow>(
+    `UPDATE public.users AS u SET role = 'admin'::public.user_role, team_id = NULL
+      WHERE u.id = $1 RETURNING ${SELECT_LIST}`,
+    [replacementId],
+  );
+  const retired = await tx.query<UserRow>(
+    `UPDATE public.users AS u SET is_active = false WHERE u.id = $1 RETURNING ${SELECT_LIST}`,
+    [outgoingId],
+  );
+  if (promoted.rows[0] === undefined || retired.rows[0] === undefined) throw new NotFoundError('not_found', 'User not found');
+  if (replacement.team_id !== null) await assertEdTeamConsistency(tx, { userIds: [replacementId], teamIds: [replacement.team_id] });
+  return { outgoing: toUser(retired.rows[0]), replacement: toUser(promoted.rows[0]) };
 }

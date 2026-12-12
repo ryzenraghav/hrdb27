@@ -1,26 +1,26 @@
 import { Copy } from 'lucide-react'
-import { getPitch } from '../api/pitch'
+import { listPitchSections } from '../api/pitch'
 import { Card, PageHeader } from '../components/ui/Card'
 import { EmptyState, ErrorState, Skeleton } from '../components/ui/States'
 import { useToast } from '../components/ui/Toast'
-import { useProfile } from '../context/AuthContext'
+import { useCurrentUser } from '../context/AuthContext'
 import { useAsync } from '../hooks/useAsync'
-import { formatDate } from '../lib/format'
+import { displayName, formatDate } from '../lib/format'
 
-/** Read-only call script. {caller_name} is replaced with the logged-in person's name. */
+/** Read-only call script (GET /api/hr-pitch, in display order). {caller_name} is replaced with the signed-in person's name. */
 export default function HrPitch() {
-  const profile = useProfile()
+  const me = useCurrentUser()
   const toast = useToast()
-  const { data, loading, error, reload } = useAsync(() => getPitch(), [])
+  const { data, loading, error, reload } = useAsync((signal) => listPitchSections(signal).then((r) => r.items), [])
 
-  const fill = (text: string) => text.replaceAll('{caller_name}', profile.name)
+  const fill = (text: string) => text.replaceAll('{caller_name}', displayName(me))
 
   function copyAll() {
-    navigator.clipboard.writeText(data!.map((s) => `${s.title}\n${fill(s.body)}`).join('\n\n'))
+    navigator.clipboard.writeText(data!.map((s) => `${s.sectionTitle}\n${fill(s.body)}`).join('\n\n'))
     toast.success('Pitch copied')
   }
 
-  const lastUpdated = data?.reduce((max, s) => (s.updated_at > max ? s.updated_at : max), '')
+  const lastUpdated = data?.reduce((max, s) => (s.updatedAt > max ? s.updatedAt : max), '')
 
   return (
     <>
@@ -57,7 +57,7 @@ export default function HrPitch() {
               <Card className="p-5 sm:p-6">
                 <div className="flex items-center gap-3">
                   <span className="grid size-7 shrink-0 place-items-center rounded-full bg-brand-50 text-sm font-semibold text-brand-700">{i + 1}</span>
-                  <h2 className="font-semibold text-slate-900">{s.title}</h2>
+                  <h2 className="font-semibold text-slate-900">{s.sectionTitle}</h2>
                 </div>
                 <p className="mt-3 text-[15px] leading-relaxed whitespace-pre-line text-slate-700 sm:pl-10">{fill(s.body)}</p>
               </Card>

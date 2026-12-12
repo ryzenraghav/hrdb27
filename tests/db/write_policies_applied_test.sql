@@ -25,7 +25,10 @@ END $$;
 \ir lib/write_helpers.sql
 
 \ir fixtures/two_teams.sql
-SET CONSTRAINTS ALL IMMEDIATE;
+-- Name the constraint (not ALL): with migration 0007 applied, ALL would also make the two-admins
+-- rule immediate, and these fixtures deliberately hold one active and one inactive admin. The
+-- rule is checked at COMMIT, which this rolled-back test never reaches; 0007 has its own tests.
+SET CONSTRAINTS public.teams_ed_fk IMMEDIATE;
 
 SELECT set_config('hrdb_test.data_before',
   (SELECT md5(string_agg(t, '|' ORDER BY t)) FROM (

@@ -52,6 +52,7 @@ A record the user cannot see answers exactly like one that does not exist: **404
 | C8 | Deactivating a user revokes all of their sessions in the same transaction (migration 0006), so reactivation never revives an old session. A user deactivated while a request is in flight gets 401 `account_inactive`. |
 | C9 | The email of a user with a linked Google account cannot be changed through the API (409 `email_change_linked_account`). See "Changing a linked account's email" below. |
 | C10 | History and team responses show a role label ("Team lead", "Team lead or admin", "Admin or another team") instead of a name the viewer may not read. |
+| C11 | **Exactly two active admins, always** (Q-18, revised and approved 2026-12-12). Each admin signs in with their own Google account. There is no shared login, and the `@svce.ac.in` Workspace restriction is unchanged. `POST /api/users` never creates an admin, and `PATCH /api/users/:id` never changes whether someone is an active admin: neither promoting, demoting, deactivating nor reactivating one. Both return 409 `admin_replacement_required`, and an admin changing their own role or status still gets 403 `cannot_demote_self`. The only way to change who the admins are is `POST /api/admin-replacements` (below), which does both changes in one transaction. The database enforces the same rule at COMMIT, through migration 0007, which is **proposed and not yet applied to hrdb27**. A change that gets past the service is rolled back and reported as 409 `admin_invariant`, without echoing the database message. |
 
 ### Changing a linked account's email (C9)
 
@@ -229,7 +230,8 @@ Data routes (B4, extended in B5). Since B5 they are mounted under **`/api`** (de
 | `POST /api/contacts/:id/reassign` `{ownerId}` | ED, admin | C3 (kept as a POST action, D3) |
 | `GET /api/users` | all | Filters and pagination (below). RLS: member self, ED team (inactive members included), admin all |
 | `GET /api/users/:id` | all | 404 if not visible |
-| `POST /api/users`, `PATCH /api/users/:id` | admin | C4, C9; an admin cannot remove their own admin access |
+| `POST /api/users`, `PATCH /api/users/:id` | admin | C4, C9, C11; an admin cannot remove their own admin access, and no single change adds or removes an active admin (409 `admin_replacement_required`) |
+| `POST /api/admin-replacements` `{outgoingAdminId, replacementUserId}` | admin | C11. Called by the *other* admin. It locks both users (`FOR UPDATE`, in id order), promotes the replacement (an active member, or an active ED who leads no team) to admin with no team, and deactivates the outgoing admin, whose sessions are revoked (0006). Both changes are one transaction. Errors: 403 `cannot_demote_self` (the caller is the outgoing admin), 404 (an id is not visible), 409 `not_an_active_admin`, 409 `invalid_replacement` (already an admin, inactive, or leading a team), 422 (the same user twice), 409 `admin_invariant` (refused by the database). Two concurrent replacements of the same admin: one returns 200 and the other 409. Response `{outgoing, replacement}` |
 | `GET /api/teams`, `GET /api/teams/:id` | all | Member and ED: own team only; 404 for any other. Members see the ED as a label and `activeMembers: null`. Not paginated (at most 6 teams) |
 | `POST /api/teams`, `PATCH /api/teams/:id` | admin | C4, atomic |
 | `GET /api/hr-pitch` | all | Renamed from `/pitch` (D2). `{items}` ordered by display order, then title |
@@ -320,7 +322,7 @@ Errors use one format: `{"error":{"code":"…","message":"…","details":…}}`.
 
 ### OpenAPI document (D8)
 
-`GET /docs/json` is generated from the routes' Zod schemas. It documents 28 operations: every registered route except `HEAD` and the docs UI itself. It includes:
+`GET /docs/json` is generated from the routes' Zod schemas. It documents 29 operations: every registered route except `HEAD` and the docs UI itself. It includes:
 
 - **8 tags:** `health`, `auth`, `contacts`, `users`, `teams`, `pitch`, `uploads`, `dashboard`.
 - **Two security schemes:**

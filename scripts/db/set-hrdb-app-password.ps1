@@ -1,17 +1,20 @@
 <#
 .SYNOPSIS
-  Sets the password of the existing PostgreSQL role hrdb_app (and only that), then stores it in the
-  protected libpq password file.
+  Sets the password of one existing PostgreSQL role, hrdb_app (default) or the temporary seed role
+  hrdb_seed (-AppRole hrdb_seed, db/plans/20261212_initial_user_seed.md), then stores it in the
+  protected libpq password file. No other role is accepted.
 
 .DESCRIPTION
   - Prompts twice with masked input; the password is never printed, logged or put on a command line.
   - The SCRAM-SHA-256 verifier is computed locally (as psql's \password does), so the server only
     ever receives the hash, never the password. It is sent over psql's stdin, not as an argument.
-  - Runs exactly one statement as postgres: ALTER ROLE hrdb_app PASSWORD '<scram verifier>'.
+  - Runs exactly one statement as postgres: ALTER ROLE <role> PASSWORD '<scram verifier>'.
     No other role, table, schema, policy or privilege is touched.
-  - Updates the hrdb_app entry for localhost:5433/hrdb27 in the password file (default
+  - For that session only, log_statement is none and log_min_error_statement is panic, so neither
+    the statement nor, if it fails, the verifier inside it is written to the server log.
+  - Updates the role's entry for localhost:5433/hrdb27 in the password file (default
     %APPDATA%\postgresql\pgpass.conf), keeping every other entry; access limited to the current user.
-  - Verifies that hrdb_app can authenticate using the password file.
+  - Verifies that the role can authenticate using the password file.
 
   Run it in your own terminal:
     powershell -ExecutionPolicy Bypass -File scripts/db/set-hrdb-app-password.ps1
@@ -36,7 +39,7 @@ if (-not $psql) {
           Sort-Object { [int]$_.Directory.Parent.Name } -Descending | Select-Object -First 1 -ExpandProperty FullName
 }
 if (-not $psql) { throw 'psql not found.' }
-if ($AppRole -notmatch '^[a-z_][a-z0-9_]*$') { throw "Unexpected role name: $AppRole" }
+if ($AppRole -notin @('hrdb_app', 'hrdb_seed')) { throw "Unexpected role name: $AppRole (only hrdb_app or hrdb_seed)" }
 
 function ConvertFrom-SecureToPlain([Security.SecureString]$Secure) {
   $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($Secure)
@@ -82,14 +85,15 @@ $iterations = [int](& $psql -X -w -h $PgHost -p $Port -U $AdminRole -d $Database
 if ($LASTEXITCODE -ne 0 -or $iterations -lt 4096) { $iterations = 4096 }
 $verifier = New-ScramVerifier $plain $iterations
 
-# One statement, sent over stdin. log_statement is set to none for this session only.
-$sql = "SET log_statement = 'none';`nALTER ROLE $AppRole PASSWORD '$verifier';`n"
+# One statement, sent over stdin. For this session only: log_statement none, and
+# log_min_error_statement panic so that a failed ALTER ROLE does not log its text (the verifier).
+$sql = "SET log_statement = 'none';`nSET log_min_error_statement = 'panic';`nALTER ROLE $AppRole PASSWORD '$verifier';`n"
 $sql | & $psql -X -w -h $PgHost -p $Port -U $AdminRole -d $Database -q -v ON_ERROR_STOP=1 -f - | Out-Null
 $verifier = $null; $sql = $null
 if ($LASTEXITCODE -ne 0) { $plain = $null; throw 'ALTER ROLE failed; the password file was not changed.' }
 Write-Host "  Password for $AppRole changed on the server."
 
-# Update the password file: replace only the hrdb_app entry for this host/port/database.
+# Update the password file: replace only this role's entry for this host/port/database.
 $dir = Split-Path -Parent $env:PGPASSFILE
 if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir | Out-Null }
 $lines = @(); if (Test-Path $env:PGPASSFILE) { $lines = @(Get-Content -LiteralPath $env:PGPASSFILE -Encoding UTF8) }
@@ -102,7 +106,7 @@ $me = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 & icacls $env:PGPASSFILE /inheritance:r /grant:r "${me}:(F)" | Out-Null
 Write-Host "  Password file updated: $env:PGPASSFILE (access limited to $me)"
 
-# Verify: log in as hrdb_app using only the password file, in a read-only session.
+# Verify: log in as the role using only the password file, in a read-only session.
 $env:PGOPTIONS = '-c default_transaction_read_only=on'
 $who = & $psql -X -w -h $PgHost -p $Port -U $AppRole -d $Database -At -c 'SELECT current_user'
 if ($LASTEXITCODE -eq 0 -and $who -eq $AppRole) {

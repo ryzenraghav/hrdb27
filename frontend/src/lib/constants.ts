@@ -1,9 +1,13 @@
 // ─────────────────────────────────────────────────────────────
-// SHARED CONSTANTS — must match Raghav's database exactly.
-// If he renames anything, change it HERE only.
+// SHARED CONSTANTS — must match the backend exactly. Sources:
+//   statuses, sorts, follow-up windows, field values: backend/src/modules/contacts/contacts.schemas.ts
+//   interview mode / transport: also the contacts CHECK constraints in the database
+//   roles: backend/src/authz/actor.ts and the user_role enum
+//   page sizes: the list schemas (contacts, users, uploads)
+// test/contract.test.ts compares these lists with the backend source.
 // ─────────────────────────────────────────────────────────────
 
-// The exact ten statuses from the spec. `as const` makes TypeScript
+// The exact ten statuses (the contact_status enum). `as const` makes TypeScript
 // treat these as fixed values, so a typo like "Email Sent" becomes an error.
 export const STATUSES = [
   'Not contacted',
@@ -52,15 +56,30 @@ export const STATUS_BADGE: Record<Status, string> = {
   Blacklisted: 'bg-red-50 text-red-700 ring-red-200',
 }
 
-// Dropdown options for the contact form.
-// TODO (confirm with Raghav): exact allowed values.
-export const INTERVIEW_MODES = ['Online', 'Offline', 'Hybrid'] as const
-export const TRANSPORT_OPTIONS = ['Provided', 'Not provided'] as const
-export const INTERNSHIP_OPTIONS = ['Yes', 'No'] as const
+// Contact field values the backend accepts (and the database CHECK constraints enforce).
+export const INTERVIEW_MODES = ['Online', 'Offline'] as const
+export const TRANSPORTS = ['None', 'Own', 'Required'] as const
 
 export type InterviewMode = (typeof INTERVIEW_MODES)[number]
-export type Transport = (typeof TRANSPORT_OPTIONS)[number]
-export type Internship = (typeof INTERNSHIP_OPTIONS)[number]
+export type Transport = (typeof TRANSPORTS)[number]
+
+// Contact list options (GET /api/contacts).
+export const CONTACT_SORTS = ['updatedAt', 'createdAt', 'followUpDate', 'hrName', 'company', 'status'] as const
+export type ContactSort = (typeof CONTACT_SORTS)[number]
+
+export const SORT_ORDERS = ['asc', 'desc'] as const
+export type SortOrder = (typeof SORT_ORDERS)[number]
+
+/** By today in Asia/Kolkata: overdue = before today (any status); next7 = after today up to +7; none = no date. */
+export const FOLLOW_UP_WINDOWS = ['overdue', 'today', 'next7', 'none'] as const
+export type FollowUpWindow = (typeof FOLLOW_UP_WINDOWS)[number]
+
+/** Default and largest pageSize per paginated list. */
+export const PAGE_LIMITS = {
+  contacts: { default: 50, max: 100 },
+  users: { default: 50, max: 200 },
+  uploads: { default: 50, max: 100 },
+} as const
 
 export const ROLES = ['member', 'ed', 'admin'] as const
 export type Role = (typeof ROLES)[number]
@@ -70,18 +89,3 @@ export const ROLE_LABEL: Record<Role, string> = {
   ed: 'ED',
   admin: 'Admin',
 }
-
-// Column headers for CSV upload + the downloadable template.
-export const UPLOAD_COLUMNS = [
-  'hr_name',
-  'phone',
-  'email',
-  'company',
-  'interview_mode',
-  'hr_count',
-  'transport',
-  'internship',
-  'address',
-] as const
-
-export const PAGE_SIZE = 10

@@ -16,6 +16,19 @@ supabase/seed/**/*.txt
 !supabase/seed/examples/*.example.csv
 !supabase/seed/examples/*.example.txt
 
+# Initial user seed inputs for hrdb27 (db/seed/README.md): personal data. Keep them OUTSIDE the
+# repository and outside OneDrive (C:/Users/Raghav/hrdb-seed/): these rules only stop a commit;
+# OneDrive still uploads any file saved under this folder. Synthetic examples stay trackable.
+db/seed/**/*.csv
+db/seed/**/*.txt
+tests/db/seed/**/*.csv
+tests/db/seed/**/*.txt
+**/hrdb-seed/
+!db/seed/**/*.example.csv
+!db/seed/**/*.example.txt
+!tests/db/seed/**/*.example.csv
+!tests/db/seed/**/*.example.txt
+
 # Database dumps and backups (BACKUP_AND_RECOVERY.md)
 *.dump
 *.backup
@@ -36,3 +49,39 @@ coverage/
 *.log
 # .env.* above would also hide the documented template; keep it tracked
 !.env.example
+
+# Credentials and keys of any kind (never commit; OAuth client secrets, service accounts, SSH keys)
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+client_secret*.json
+credentials*.json
+service-account*.json
+
+# Real data files anywhere (contact uploads, rosters, exports): only synthetic *.example.* files are tracked
+*.csv
+*.xlsx
+*.xls
+!**/*.example.csv
+
+# Backup archives and database copies
+*.bak
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.7z
+*.sql.bz2
+*.sqlite
+*.sqlite3
+
+# Local tool state and temporary files
+*.tsbuildinfo
+*.tmp
+*.swp
+.DS_Store
+Thumbs.db
+.claude/settings.local.json
+.claude/launch.json

@@ -116,7 +116,7 @@ guaranteed to return at most one row by `users_one_active_ed_per_team`.
 - `users_email_key` UNIQUE (email)
 - `users_auth_user_id_key` UNIQUE (auth_user_id)
 - `users_one_active_ed_per_team` UNIQUE (team_id) WHERE `role = 'ed' AND is_active`
-- `users_one_active_admin` UNIQUE ((true)) WHERE `role = 'admin' AND is_active` — implements the spec's decided single Admin (recommended, Q-18 revised). Only if Q-18 chooses a backup Admin is this replaced by a trigger allowing ≤ 2 ⚠ Q-18
+- **Exactly two active Admins (Q-18, revised and approved 2026-12-12).** This replaces the earlier `users_one_active_admin` partial unique index, which was never created in `hrdb27`. Migration 0007 adds `public.enforce_two_active_admins()` (SECURITY DEFINER, fixed search_path) and three deferred constraint triggers on `users`: `trg_users_two_active_admins_ins`, `trg_users_two_active_admins_upd` (role, is_active) and `trg_users_two_active_admins_del`. At COMMIT they refuse any state other than "no users" or "exactly two active Admins". An advisory lock (key 2026121207) serialises the check, and changes at REPEATABLE READ are refused. Who the Admins are changes only through an atomic replacement (`POST /api/admin-replacements`).
 - `users_team_role_idx` (team_id, role) WHERE `is_active` — team member lists, `visible_owner_ids()`
 
 **Triggers**

@@ -1,45 +1,102 @@
-import { useState } from 'react'
-import { Navigate } from 'react-router-dom'
-import { ShieldAlert } from 'lucide-react'
-import { mockAccounts, mockSignInUnknown } from '../api/auth'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Navigate, useLocation } from 'react-router-dom'
+import { Info, Loader2, Settings, ShieldAlert } from 'lucide-react'
 import { Button } from '../components/ui/Button'
 import { HOME } from '../components/nav'
 import { useAuth } from '../context/AuthContext'
-import { ROLE_LABEL } from '../lib/constants'
-import { initials } from '../lib/format'
+import { GOOGLE_CLIENT_ID } from '../lib/config'
+import { releaseGoogleSignIn, renderGoogleSignInButton } from '../lib/googleIdentity'
 
-function GoogleIcon() {
+/** Where to go after signing in: the page that sent us here, if it is a page of this app. */
+function returnPath(state: unknown): string | null {
+  const from = (state as { from?: unknown } | null)?.from
+  if (typeof from !== 'string' || !from.startsWith('/') || from.startsWith('//') || from.startsWith('/login')) return null
+  return from
+}
+
+/** Google's own "Continue with Google" button (drawn by Google Identity Services). */
+function GoogleSignInButton({ clientId, onCredential }: { clientId: string; onCredential: (credential: string | undefined) => void }) {
+  const container = useRef<HTMLDivElement>(null)
+  const latest = useRef(onCredential)
+  const [ready, setReady] = useState(false)
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [attempt, setAttempt] = useState(0)
+
+  useEffect(() => {
+    latest.current = onCredential
+  }, [onCredential])
+
+  useEffect(() => {
+    const el = container.current
+    if (!el) return
+    let active = true
+    const handler = (credential: string | undefined) => {
+      if (active) latest.current(credential)
+    }
+    setReady(false)
+    setLoadError(null)
+    const width = Math.min(400, Math.max(200, Math.floor(el.clientWidth || 320)))
+    renderGoogleSignInButton(el, clientId, handler, {
+      type: 'standard',
+      theme: 'outline',
+      size: 'large',
+      text: 'continue_with',
+      shape: 'rectangular',
+      logo_alignment: 'left',
+      width,
+    })
+      .then(() => active && setReady(true))
+      .catch((e: unknown) => active && setLoadError(e instanceof Error ? e.message : 'Could not load Google Sign-In.'))
+    return () => {
+      active = false
+      releaseGoogleSignIn(handler)
+      el.replaceChildren()
+    }
+  }, [clientId, attempt])
+
   return (
-    <svg className="size-5" viewBox="0 0 24 24" aria-hidden="true">
-      <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.27-4.74 3.27-8.1z" />
-      <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84A11 11 0 0 0 12 23z" />
-      <path fill="#FBBC05" d="M5.84 14.1A6.6 6.6 0 0 1 5.5 12c0-.73.13-1.44.34-2.1V7.06H2.18A11 11 0 0 0 1 12c0 1.78.43 3.46 1.18 4.94l3.66-2.84z" />
-      <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1A11 11 0 0 0 2.18 7.06l3.66 2.84C6.71 7.31 9.14 5.38 12 5.38z" />
-    </svg>
+    <div>
+      <div ref={container} className="flex min-h-11 w-full justify-center" />
+      {!ready && !loadError && (
+        <p className="flex items-center justify-center gap-2 text-sm text-slate-500" role="status">
+          <Loader2 className="size-4 animate-spin" /> Loading Google Sign-In…
+        </p>
+      )}
+      {loadError && (
+        <div className="rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900" role="alert">
+          <p>{loadError}</p>
+          <Button variant="secondary" size="sm" className="mt-3" onClick={() => setAttempt((n) => n + 1)}>
+            Try again
+          </Button>
+        </div>
+      )}
+    </div>
   )
 }
 
 export default function Login() {
-  const { profile, signIn } = useAuth()
-  const [picking, setPicking] = useState(false)
-  const [busy, setBusy] = useState<string | null>(null)
+  const { status, user, notice, signInWithGoogle } = useAuth()
+  const location = useLocation()
+  const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  if (profile) return <Navigate to={HOME[profile.role]} replace />
+  const handleCredential = useCallback(
+    async (credential: string | undefined) => {
+      setBusy(true)
+      setError(null)
+      try {
+        await signInWithGoogle(credential)
+      } catch (e) {
+        // The backend's message is written for the user (not registered, inactive, wrong domain, ...).
+        setError(e instanceof Error ? e.message : 'Sign-in failed. Please try again.')
+      } finally {
+        setBusy(false)
+      }
+    },
+    [signInWithGoogle],
+  )
 
-  async function choose(id: string | null) {
-    setBusy(id ?? 'unknown')
-    setError(null)
-    try {
-      if (id) await signIn(id)
-      else await mockSignInUnknown()
-    } catch (e) {
-      setError((e as Error).message)
-      setPicking(false)
-    } finally {
-      setBusy(null)
-    }
-  }
+  if (status === 'authenticated' && user) return <Navigate to={returnPath(location.state) ?? HOME[user.role]} replace />
 
   return (
     <div className="grid min-h-dvh lg:grid-cols-2">
@@ -66,55 +123,45 @@ export default function Login() {
             <div className="grid size-10 place-items-center rounded-xl bg-brand-600 font-bold text-white">H</div>
           </div>
           <h2 className="text-2xl font-semibold tracking-tight">Sign in to HRDB</h2>
-          <p className="mt-2 text-sm text-slate-500">Use the Google account your team lead added for you.</p>
+          <p className="mt-2 text-sm text-slate-500">Use your SVCE Google account. Your ED or the Admin must have added it to HRDB.</p>
+
+          {notice && !error && (
+            <div className="mt-6 flex gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700" role="status">
+              <Info className="size-5 shrink-0 text-slate-500" />
+              <p>{notice}</p>
+            </div>
+          )}
 
           {error && (
             <div className="mt-6 flex gap-3 rounded-xl border border-red-200 bg-red-50 p-4 text-sm" role="alert">
               <ShieldAlert className="size-5 shrink-0 text-red-500" />
-              <div>
-                <p className="font-medium text-red-800">{error}</p>
-                <p className="mt-1 text-red-700">This Google account isn't on the HRDB list. Ask your ED or the Admin to add your email.</p>
-              </div>
+              <p className="font-medium text-red-800">{error}</p>
             </div>
           )}
 
-          {!picking ? (
-            <Button variant="secondary" className="mt-8 h-11 w-full" icon={<GoogleIcon />} onClick={() => setPicking(true)}>
-              Continue with Google
-            </Button>
-          ) : (
-            // DEMO ONLY: stands in for the Google popup until Raghav connects real auth.
-            <div className="mt-8 rounded-xl border border-slate-200 bg-white shadow-sm">
-              <p className="border-b border-slate-100 px-4 py-3 text-xs font-medium tracking-wide text-slate-500 uppercase">
-                Demo mode · choose an account
+          <div className="mt-8">
+            {GOOGLE_CLIENT_ID === null ? (
+              <div className="flex gap-3 rounded-xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900" role="alert">
+                <Settings className="size-5 shrink-0 text-amber-600" />
+                <div>
+                  <p className="font-medium">Google Sign-In is not configured</p>
+                  <p className="mt-1">
+                    This build has no Google client id. Set <code>VITE_GOOGLE_CLIENT_ID</code> in <code>frontend/.env.local</code> and restart
+                    the dev server.
+                  </p>
+                </div>
+              </div>
+            ) : (
+              <div className={busy ? 'pointer-events-none opacity-60' : undefined} aria-busy={busy}>
+                <GoogleSignInButton clientId={GOOGLE_CLIENT_ID} onCredential={handleCredential} />
+              </div>
+            )}
+            {busy && (
+              <p className="mt-3 flex items-center justify-center gap-2 text-sm text-slate-500" role="status">
+                <Loader2 className="size-4 animate-spin" /> Signing you in…
               </p>
-              <ul className="max-h-80 divide-y divide-slate-100 overflow-y-auto">
-                {mockAccounts().map((u) => (
-                  <li key={u.id}>
-                    <button
-                      onClick={() => choose(u.id)}
-                      disabled={!!busy}
-                      className="flex w-full items-center gap-3 px-4 py-2.5 text-left hover:bg-slate-50 disabled:opacity-60"
-                    >
-                      <span className="grid size-8 place-items-center rounded-full bg-brand-100 text-xs font-semibold text-brand-700">
-                        {initials(u.name)}
-                      </span>
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-sm font-medium">{u.name}</span>
-                        <span className="block truncate text-xs text-slate-500">{u.email}</span>
-                      </span>
-                      <span className="text-xs text-slate-500">{u.is_active ? ROLE_LABEL[u.role] : 'Inactive'}</span>
-                    </button>
-                  </li>
-                ))}
-                <li>
-                  <button onClick={() => choose(null)} className="w-full px-4 py-2.5 text-left text-sm text-slate-500 hover:bg-slate-50">
-                    stranger@gmail.com <span className="text-xs">(not on the list)</span>
-                  </button>
-                </li>
-              </ul>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </div>
     </div>

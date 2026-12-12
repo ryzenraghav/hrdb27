@@ -5,7 +5,7 @@
 | Entity | Estimate | Basis |
 |---|---|---|
 | Teams | 6 | Q-1 decided: 6 teams, one ED each |
-| Users | ≤ 91 active | 6 × (1 ED + 14 members) + 1 Admin; inactive users accumulate slowly |
+| Users | ≤ 92 active | 6 × (1 ED + 14 members) + 2 Admins (Q-18, revised 2026-12-12); inactive users accumulate slowly |
 | Contacts | 3,000–50,000 | "Lists of a few thousand contacts" |
 | Contact history | ~5–10 × contacts | Created + several status changes each |
 | Upload rows | ≤ contacts × a few, purged | Staging only |
@@ -55,7 +55,7 @@ Search note: at a few thousand rows, a sequential scan for `ILIKE` is already ~m
 | `users_auth_user_id_key` UNIQUE (auth_user_id) | `app.current_user_id()` — runs on **every** request |
 | `users_team_role_idx` (team_id, role) WHERE is_active | `visible_owner_ids()`, member lists, team capacity check |
 | `users_one_active_ed_per_team` UNIQUE (team_id) WHERE role='ed' AND is_active | Integrity + "who is this team's ED" |
-| `users_one_active_admin` UNIQUE ((true)) WHERE role='admin' AND is_active | Integrity ⚠ Q-18 |
+| *(replaced)* `users_one_active_admin`: never created. Q-18 is now two active Admins, enforced by migration 0007's deferred constraint triggers. Its check counts active admins at most once per committing transaction, over at most ~100 rows, so no index is needed | Integrity, Q-18 |
 
 ### `contact_history`
 

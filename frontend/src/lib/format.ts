@@ -28,6 +28,11 @@ export function todayISO(): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
 
+/** A person's name for display; the backend allows a null name, so fall back to the email's local part. */
+export function displayName(user: { name: string | null; email: string }): string {
+  return user.name?.trim() || user.email.split('@')[0] || user.email
+}
+
 export function initials(name: string): string {
   return name
     .split(' ')

@@ -1,8 +1,8 @@
 /**
  * B4 authorization end to end, on a THROWAWAY database only (same rules as auth.e2e.test.ts:
  * skipped unless HRDB_E2E_DATABASE_URL / HRDB_E2E_ADMIN_URL point at hrdb_e2e on 127.0.0.1,
- * never port 5433). The database must have migrations 0001-0004 AND the proposed 0005 and 0006
- * applied; the suite checks that first.
+ * never port 5433). The database must have migrations 0001-0004 AND the proposed 0005, 0006 and
+ * 0007 applied; the suite checks that first.
  *
  * Real chain: Google sign-in (test key) -> session cookie + CSRF -> routes -> request.withActor ->
  * services -> RLS policies, column grants and HRDB triggers as hrdb_app.
@@ -33,7 +33,7 @@ function assertThrowaway(raw: string, role: string): void {
 const ORIGIN = 'http://localhost:5173';
 const id = (n: string) => `dddddddd-0000-4000-8000-${n.padStart(12, '0')}`;
 const ID = {
-  admin: id('1'),
+  admin: id('1'), admin2: id('2'),
   teamA: id('31'), edA: id('11'), mA1: id('12'), mA2: id('13'), mAoff: id('14'), mA3: id('19'),
   teamB: id('32'), edB: id('21'), mB1: id('22'),
   edFree: id('16'), edOff: id('17'), edFree2: id('18'),
@@ -46,6 +46,12 @@ const rawRoutes: FastifyPluginAsync = async (app) => {
     req.withActor(async (tx) => {
       await tx.query(`INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ($1, 'Raw', 'Raw Co', $2)`, [req.body.ownerId, req.body.phone]);
       return { inserted: true };
+    }));
+  /** Q-18: deactivates a user directly, skipping the service's admin rules, to show 0007 refuses at COMMIT. */
+  app.post<{ Body: { userId: string } }>('/e2e-authz/raw-deactivate', { preHandler: app.requireAuth }, (req) =>
+    req.withActor(async (tx) => {
+      await tx.query('UPDATE public.users SET is_active = false WHERE id = $1', [req.body.userId]);
+      return { updated: true };
     }));
 };
 
@@ -87,20 +93,25 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
     assertThrowaway(ADMIN_URL!, 'postgres');
     admin = new pg.Client({ connectionString: ADMIN_URL });
     await admin.connect();
-    const markers = await q<{ m5: boolean; m6: boolean }>(
+    const markers = await q<{ m5: boolean; m6: boolean; m7: boolean }>(
       `SELECT coalesce(obj_description('public.contacts_write_guard()'::regprocedure, 'pg_proc'), '') LIKE 'HRDB migration 0005:%' AS m5,
-              to_regprocedure('hrdb_auth.revoke_sessions_on_deactivation()') IS NOT NULL AS m6`);
-    if (!markers[0]!.m5 || !markers[0]!.m6) throw new Error('the throwaway database needs the proposed migrations 0005 and 0006 applied');
+              to_regprocedure('hrdb_auth.revoke_sessions_on_deactivation()') IS NOT NULL AS m6,
+              coalesce(obj_description(to_regprocedure('public.enforce_two_active_admins()'), 'pg_proc'), '') LIKE 'HRDB migration 0007:%' AS m7`);
+    if (!markers[0]!.m5 || !markers[0]!.m6 || !markers[0]!.m7) {
+      throw new Error('the throwaway database needs the proposed migrations 0005, 0006 and 0007 applied');
+    }
 
     await q(`TRUNCATE hrdb_auth.sessions, public.status_history, public.contacts, public.uploads, public.hr_pitch, public.teams, public.users CASCADE`);
+    // 0007 (Q-18): the two admins come in the first committed statement.
     await q(`INSERT INTO public.users (id, name, email, role, team_id, is_active) VALUES
       ($1, 'D:admin', 'd-admin@svce.ac.in', 'admin', NULL, true),
       ($2, 'D:ed_a', 'd-ed-a@svce.ac.in', 'ed', NULL, true),
       ($3, 'D:ed_b', 'd-ed-b@svce.ac.in', 'ed', NULL, true),
       ($4, 'D:ed_free', 'd-ed-free@svce.ac.in', 'ed', NULL, true),
       ($5, 'D:ed_off', 'd-ed-off@svce.ac.in', 'ed', NULL, false),
-      ($6, 'D:ed_free2', 'd-ed-free2@svce.ac.in', 'ed', NULL, true)`,
-      [ID.admin, ID.edA, ID.edB, ID.edFree, ID.edOff, ID.edFree2]);
+      ($6, 'D:ed_free2', 'd-ed-free2@svce.ac.in', 'ed', NULL, true),
+      ($7, 'D:admin2', 'd-admin2@svce.ac.in', 'admin', NULL, true)`,
+      [ID.admin, ID.edA, ID.edB, ID.edFree, ID.edOff, ID.edFree2, ID.admin2]);
     await q(`INSERT INTO public.teams (id, name, ed_id) VALUES ($1, 'D:team A', $2), ($3, 'D:team B', $4)`, [ID.teamA, ID.edA, ID.teamB, ID.edB]);
     await q(`UPDATE public.users SET team_id = $1 WHERE id = $2`, [ID.teamA, ID.edA]);
     await q(`UPDATE public.users SET team_id = $1 WHERE id = $2`, [ID.teamB, ID.edB]);
@@ -369,7 +380,8 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
       expect(edView).toEqual(expect.arrayContaining([ID.edA, ID.mA1, ID.mA2]));
       expect(edView).not.toContain(ID.mB1);
       expect(edView).not.toContain(ID.admin);
-      expect((await ids(ID.admin)).length).toBe(11);
+      expect(edView).not.toContain(ID.admin2);
+      expect((await ids(ID.admin)).length).toBe(12); // 11 fixtures + the second admin (Q-18)
       expect((await call(ID.mA1, 'GET', `/api/users/${ID.mA2}`)).statusCode).toBe(404);
       expect((await call(ID.edA, 'GET', `/api/users/${ID.mB1}`)).statusCode).toBe(404);
     });
@@ -1651,6 +1663,68 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
       const t = await signIn(D.d2, 'd-dash-d2@svce.ac.in');
       expect((await call(ID.admin, 'PATCH', `/api/users/${D.d2}`, { isActive: false })).statusCode).toBe(200);
       expect((await call(t, 'GET', '/api/dashboard')).statusCode).toBe(401);
+    });
+  });
+
+  // Last: these change who the admins are.
+  describe('Q-18: exactly two active admins (0007)', () => {
+    const activeAdmins = async () =>
+      (await q<{ id: string }>(`SELECT id::text AS id FROM public.users WHERE role = 'admin' AND is_active ORDER BY id`)).map((r) => r.id);
+    const replace = (who: string, outgoingAdminId: string, replacementUserId: string) =>
+      call(who, 'POST', '/api/admin-replacements', { outgoingAdminId, replacementUserId });
+
+    it('no single change may add, remove, promote, demote, deactivate or reactivate an admin (409)', async () => {
+      const code = async (p: ReturnType<typeof call>) => (await p).json().error?.code as string | undefined;
+      expect(await code(call(ID.admin, 'POST', '/api/users', { name: 'D:a3', email: 'd-a3@svce.ac.in', role: 'admin' }))).toBe('admin_replacement_required');
+      expect(await code(call(ID.admin, 'PATCH', `/api/users/${ID.admin2}`, { isActive: false }))).toBe('admin_replacement_required');
+      expect(await code(call(ID.admin, 'PATCH', `/api/users/${ID.admin2}`, { role: 'member', teamId: ID.teamA }))).toBe('admin_replacement_required');
+      expect(await code(call(ID.admin, 'PATCH', `/api/users/${ID.mA2}`, { role: 'admin' }))).toBe('admin_replacement_required');
+      expect((await call(ID.admin, 'PATCH', `/api/users/${ID.admin}`, { isActive: false })).statusCode).toBe(403); // self: cannot_demote_self
+      expect(await activeAdmins()).toEqual([ID.admin, ID.admin2].sort());
+    });
+
+    it('the database refuses at COMMIT even when the backend rules are skipped: 409 admin_invariant, nothing changed', async () => {
+      const res = await call(ID.admin, 'POST', '/e2e-authz/raw-deactivate', { userId: ID.admin2 });
+      expect(res.statusCode).toBe(409);
+      expect(res.json().error.code).toBe('admin_invariant');
+      expect(res.body).not.toMatch(/leaves|HRDB requires/);
+      expect(await activeAdmins()).toEqual([ID.admin, ID.admin2].sort());
+    });
+
+    it('only an admin replaces an admin, never themselves, and only with an active non-admin who leads no team', async () => {
+      expect((await replace(ID.edA, ID.admin2, ID.mA2)).statusCode).toBe(403);
+      expect((await replace(ID.mA1, ID.admin2, ID.mA2)).statusCode).toBe(403);
+      const self = await replace(ID.admin, ID.admin, ID.mA2);
+      expect([self.statusCode, self.json().error.code]).toEqual([403, 'cannot_demote_self']);
+      expect((await replace(ID.admin, ID.admin2, ID.mAoff)).json().error.code).toBe('invalid_replacement');
+      expect((await replace(ID.admin, ID.admin2, ID.edA)).json().error.code).toBe('invalid_replacement'); // leads team A
+      expect((await replace(ID.admin, ID.mA1, ID.mA2)).json().error.code).toBe('not_an_active_admin');
+      expect((await replace(ID.admin, ID.admin2, ID.admin2)).statusCode).toBe(422);
+      expect((await replace(ID.admin, ID.admin2, id('999'))).statusCode).toBe(404);
+      expect((await call(ID.admin, 'POST', '/api/admin-replacements', { outgoingAdminId: ID.admin2, replacementUserId: ID.mA2, role: 'admin' })).statusCode).toBe(400);
+      expect(await activeAdmins()).toEqual([ID.admin, ID.admin2].sort());
+    });
+
+    it('two simultaneous replacements of the same admin: exactly one succeeds; the outgoing admin is signed out', async () => {
+      const admin2 = await signIn(ID.admin2, 'd-admin2@svce.ac.in');
+      expect((await call(admin2, 'GET', '/api/users')).statusCode).toBe(200);
+      const [r1, r2] = await Promise.all([replace(ID.admin, ID.admin2, ID.mA2), replace(ID.admin, ID.admin2, ID.mB1)]);
+      expect([r1.statusCode, r2.statusCode].sort()).toEqual([200, 409]);
+      const won = r1.statusCode === 200 ? r1 : r2;
+      const lost = r1.statusCode === 200 ? r2 : r1;
+      expect(lost.json().error.code).toBe('not_an_active_admin');
+      const winner = won.json().replacement as { id: string; role: string; teamId: string | null; isActive: boolean };
+      expect(winner).toMatchObject({ role: 'admin', teamId: null, isActive: true });
+      expect(won.json().outgoing).toMatchObject({ id: ID.admin2, role: 'admin', isActive: false });
+      expect(await activeAdmins()).toEqual([ID.admin, winner.id].sort());
+      expect((await call(admin2, 'GET', '/api/users')).statusCode).toBe(401); // 0006: sessions revoked
+      const loserId = winner.id === ID.mA2 ? ID.mB1 : ID.mA2;
+      expect((await q<{ role: string }>('SELECT role::text AS role FROM public.users WHERE id = $1', [loserId]))[0]!.role).toBe('member');
+    });
+
+    it('a replaced admin cannot be brought back on their own', async () => {
+      expect((await call(ID.admin, 'PATCH', `/api/users/${ID.admin2}`, { isActive: true })).json().error.code).toBe('admin_replacement_required');
+      expect((await activeAdmins()).length).toBe(2);
     });
   });
 

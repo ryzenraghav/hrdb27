@@ -5,7 +5,7 @@ How the first teams and users get into HRDB before anyone can sign in. This is a
 **Decisions this follows**
 - **Q-41 (decided):** a CSV with the columns `email, name, role, team`. Every record is validated before any user is created. Duplicate emails and invalid team or role assignments are rejected.
 - **Q-1 (decided):** 6 teams and 6 EDs, one ED per team.
-- **Q-18:** exactly one Admin.
+- **Q-18 (revised and approved 2026-12-12):** exactly two active Admins, always: 2 Admins + 6 EDs + 84 members = 92 users. The seed inserts both Admins in its single transaction. After it, migration 0007 (once applied) keeps the count at exactly two.
 - **Q-17:** at most 14 active members per team; the ED isn't counted.
 - **Open details:** Q-58, marked ⚠ below.
 
@@ -21,7 +21,7 @@ How the first teams and users get into HRDB before anyone can sign in. This is a
 **CSV format**
 - UTF-8.
 - The first row is a header with exactly these four column names, matched case-insensitively. Column order is free. A missing column or any extra column is an error.
-- The Admin's `team` is empty.
+- Each Admin's `team` is empty.
 - A row with the wrong number of fields, including a blank line in the middle of the file, stops the load with its line number. A trailing newline at the end is fine. (Changed in implementation: the CSV reader can't skip blank lines.)
 
 Example (fictional data):
@@ -57,7 +57,7 @@ Every rule runs on every row. **All errors are collected and reported together**
 | V6 | `name` is present and at most 150 characters ⚠ Q-58 | "Row N: name required" |
 | V7 | `role` is one of `member`, `ed`, `admin` | "Row N: unknown role 'x'" |
 | V8 | `admin` has an empty `team`. `ed` and `member` have a `team` that is on the team list | "Row N: admin can't have a team" / "Row N: team required" / "Row N: unknown team 'x'" |
-| V9 | Exactly one active Admin in the file and database combined (Q-18) | "Exactly one admin required (found K)" |
+| V9 | Exactly two active Admins in the file and database combined (Q-18, 2026-12-12) | "Exactly two admins required (found K)" |
 | V10 | At most one active ED per team in the file and database combined. **On the initial seed, every team on the list has exactly one ED** (Q-1) ⚠ Q-58 | "Team X has K EDs" / "Team X has no ED" |
 | V11 | At most 14 active members per team in the file and database combined (Q-17) | "Team X would have K members (max 14)" |
 | V12 | The initial seed has exactly the teams on the list: 6, per Q-1 | "Team list must have 6 teams (found K)" |
@@ -100,7 +100,7 @@ The script's validation gives readable errors. The schema is the backstop if a s
 | V4 and V5 unique email | Yes: `users_email_key` |
 | V7 role | Yes: role CHECK |
 | V8 role and team shape | Yes: `users_role_team_ck`. The team must also exist (FK) |
-| V9 at most one Admin | Yes: `users_one_active_admin` |
+| V9 exactly two Admins | Yes, once migration 0007 is applied: deferred constraint triggers check at COMMIT that `users` is empty or has exactly two active Admins |
 | V10 at most one ED per team | Yes: `users_one_active_ed_per_team` |
 | V11 14-member cap | Yes: the `users_team_capacity` trigger |
 | V8 team is on the agreed list (not merely existing) | **No.** Script only ⚠ Q-58 |
@@ -110,7 +110,7 @@ The script's validation gives readable errors. The schema is the backstop if a s
 
 ## 6. Schema impact
 
-**None.** The `teams` and `users` tables, constraints and triggers in `SCHEMA.md` already support this procedure. Nothing was added for Q-1 or Q-41.
+**None for the seed itself.** The `teams` and `users` tables, constraints and triggers in `SCHEMA.md` already support this procedure, and nothing was added for Q-1 or Q-41. The permanent two-Admin rule (Q-18, revised 2026-12-12) is a separate migration, `db/migrations/20261212_0007_two_active_admins.sql`. It is applied before the seed, under its own approval, and the seed satisfies it.
 
 ## 7. Health checks (after seeding, and any time later)
 
@@ -127,7 +127,7 @@ GROUP BY t.name HAVING count(u.id) <> 1;
 SELECT t.name, count(u.id) FILTER (WHERE u.role = 'member' AND u.is_active) AS members
 FROM teams t LEFT JOIN users u ON u.team_id = t.id GROUP BY t.name;
 
--- Exactly one active Admin (expect 1)
+-- Exactly two active Admins (expect 2; Q-18, revised 2026-12-12)
 SELECT count(*) FROM users WHERE role = 'admin' AND is_active;
 ```
 

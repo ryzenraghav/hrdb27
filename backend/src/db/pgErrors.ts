@@ -32,6 +32,10 @@ const TRIGGER_RULES: ReadonlyArray<[prefix: string, make: () => HttpError]> = [
     new UnprocessableError('invalid_team_ed', 'A team must be led by an active user with the ED role')],
   ['The assigned ED user does not exist', () =>
     new UnprocessableError('invalid_team_ed', 'A team must be led by an active user with the ED role')],
+  // Migration 0007 (Q-18), raised at COMMIT. The backend refuses such changes first
+  // (admin_replacement_required); this is the database's own refusal, e.g. under a race.
+  ['HRDB requires exactly two active admins', () =>
+    new ConflictError('admin_invariant', 'HRDB must always have exactly two active admins; nothing was changed')],
 ];
 
 export function isDatabaseError(err: unknown): err is pg.DatabaseError {

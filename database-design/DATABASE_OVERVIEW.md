@@ -8,7 +8,7 @@
 
 ## 1. What HRDB stores, in one paragraph
 
-HRDB keeps a list of HR **contacts**. Every contact has exactly one **owner** (a Member or an ED). Every Member and ED belongs to one **team**; a contact's team is *always* its owner's team, looked up, never copied. Owners work through their contacts and change each one's **status** (10 fixed statuses). Every change is written to a **permanent history**. EDs can move contacts between members of their own team; the single Admin can move them anywhere. Contacts come in one at a time or in bulk from CSV / Excel / Google Sheets **uploads**. The same HR can never be in HRDB twice: phone and email are cleaned and the database itself refuses a second copy. An Admin-edited **HR Pitch** is shown to everyone.
+HRDB keeps a list of HR **contacts**. Every contact has exactly one **owner** (a Member or an ED). Every Member and ED belongs to one **team**; a contact's team is *always* its owner's team, looked up, never copied. Owners work through their contacts and change each one's **status** (10 fixed statuses). Every change is written to a **permanent history**. EDs can move contacts between members of their own team; an Admin can move them anywhere. There are always exactly two active Admins (Q-18, revised 2026-12-12). Contacts come in one at a time or in bulk from CSV / Excel / Google Sheets **uploads**. The same HR can never be in HRDB twice: phone and email are cleaned and the database itself refuses a second copy. An Admin-edited **HR Pitch** is shown to everyone.
 
 ## 2. Requirements summary (what the design must guarantee)
 
@@ -40,7 +40,7 @@ The spec lists six tables. This design keeps all six (two renamed/extended) and 
 | Table | In spec? | Purpose |
 |---|---|---|
 | `teams` | Yes | One row per team. |
-| `users` | Yes | Allowed-users list: every Member, ED and the Admin, keyed by Google email. |
+| `users` | Yes | Allowed-users list: every Member, ED and the two Admins (Q-18), keyed by Google email. |
 | `contacts` | Yes | One row per HR contact; carries `owner_id`, current status, follow-up date. |
 | `contact_history` | Yes, as `status_history` (extended) | Append-only timeline per contact: created, status changes, reassignments, detail edits, deletes. |
 | `uploads` | Yes (extended) | One row per bulk upload: who, for whom, source, state, counts. |

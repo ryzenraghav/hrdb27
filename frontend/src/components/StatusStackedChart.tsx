@@ -1,7 +1,15 @@
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { STATUS_GROUPS } from '../lib/constants'
-import type { GroupedCounts } from '../lib/types'
+import type { ByStatus } from '../lib/types'
 import { EmptyState } from './ui/States'
+
+/** One row of the chart/table: a member (or team) and their contacts per status. */
+export interface GroupedCounts {
+  id: string
+  name: string
+  total: number
+  counts: ByStatus
+}
 
 /** One horizontal bar per member/team, split into coloured status groups. */
 export function StatusStackedChart({ data }: { data: GroupedCounts[] }) {
