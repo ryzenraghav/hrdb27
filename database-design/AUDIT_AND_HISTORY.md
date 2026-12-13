@@ -1,5 +1,7 @@
 # HRDB — Audit and History Architecture
 
+> **As built (migrations 0004–0011):** the contact log is the table `public.status_history` (this design calls it `contact_history`; no table of that name exists). Deletion and restore (0009) are written to **both** logs: `status_history` and `audit_log` (`contact.deleted`, `contact.restored`). From 0011, application-attributed `audit_log` rows also record `session_id`, and the actor comes only from a verified session.
+
 ## 1. Two logs, on purpose
 
 | | `contact_history` | `audit_log` |
@@ -18,7 +20,7 @@
 - expose security events to members, because the RLS rule "visible if the contact is visible" doesn't fit user/role/export events; or
 - need a per-row RLS branch on `entity_type`, which is slower and easier to get wrong.
 
-It would also lose the real foreign keys (`contact_id`, `old_status`, `from_owner_id`, `transfer_id`) that keep contact history consistent. Separate tables with **no overlap** (a contact change is never written to `audit_log`; a user change is never written to `contact_history`) give clean rules with no redundancy. For the Admin, a read-only `admin_activity_view` can `UNION` both into one feed if wanted.
+It would also lose the real foreign keys (`contact_id`, `old_status`, `from_owner_id`, `transfer_id`) that keep contact history consistent. Separate tables with **no overlap** (a contact change is never written to `audit_log`; a user change is never written to `contact_history`) give clean rules with no redundancy. *(As built, one deliberate exception: deletion and restore are also written to `audit_log` as `contact.deleted` / `contact.restored`, so the Admin sees them in the audit view; see 0009.)* For the Admin, a read-only `admin_activity_view` can `UNION` both into one feed if wanted.
 
 **Decision: keep them separate (no change from the first design).**
 
@@ -35,7 +37,7 @@ Every row below records **who**, **when**, **what changed (before → after)** a
 | Note added | `contact_history` `note_added` | — | note |
 | Detail edit (name, phone, email, company, …, notes) | `contact_history` `details_updated` | `changed_fields` old/new per field (Q-34) | — |
 | Reassign / bulk / cross-team / handover | `contact_history` `reassigned` (per contact) + `transfers` (per operation) | from/to owner, from/to team snapshot (Q-49) | `transfers.reason` (Q-13) |
-| Soft delete / restore | `contact_history` `deleted`/`restored` + `contacts.deleted_*` | — | `delete_reason` (Q-50) |
+| Soft delete / restore | `contact_history` `deleted`/`restored` + `contacts.deleted_*`; as built also `audit_log` `contact.deleted` / `contact.restored` (0009) | — | `delete_reason` (Q-50) |
 | Upload lifecycle | `uploads` (state, timestamps, counts, `cancelled_by`) + `upload_rows` | per-row validation and outcome | error message for failures |
 | User added / role / team / active changed | `audit_log` (`users` trigger) | old/new role, team, is_active, name | — |
 | First login linking | `audit_log` `user.linked` | `auth_user_id` set | — |
@@ -75,7 +77,8 @@ The first design allowed `changed_by` / `actor_id` to be `NULL` for "system" act
 
 - History and audit are permanent for the season. At season end the whole database is archived and the next season starts with a new database (Q-38 decided; `BACKUP_AND_RECOVERY.md` §8). How long the archive is kept is decided at season end.
 - `changed_fields` keeps old phone/email values (Q-34) and is visible only to people who can see the contact.
-- `audit_log.auth.login_denied` stores emails of people who are *not* users. Keep it, or only count denials (Q-35).
+- `audit_log.auth.login_denied` stores emails of people who are *not* users. Keep it, or only count denials (Q-35). As built (0011): recorded for refused `@svce.ac.in` sign-ins (not registered, inactive), at most one row per email and reason per 10 minutes; sign-ins from other domains are not recorded.
+- `audit_log` is append-only for every role. The only way to remove it is the 0009 rollback, which from Stage 7 refuses unless given the exact row count and a new server-side archive path, and drops nothing until the archive has been written, read back and compared row for row.
 - Upload staging rows are purged (Q-22). The upload's summary and each contact's `created` event remain.
 
 ## 6. Decisions needed

@@ -1,8 +1,8 @@
 /**
  * B4 authorization end to end, on a THROWAWAY database only (same rules as auth.e2e.test.ts:
  * skipped unless HRDB_E2E_DATABASE_URL / HRDB_E2E_ADMIN_URL point at hrdb_e2e on 127.0.0.1,
- * never port 5433). The database must have migrations 0001-0004 AND the proposed 0005, 0006 and
- * 0007 applied; the suite checks that first.
+ * never port 5433). The database must have migrations 0001-0004 AND the proposed 0005, 0006,
+ * 0007 and 0008 applied (0009 for the Stage 4 block, 0010 for the Stage 6 block); the suite checks that first.
  *
  * Real chain: Google sign-in (test key) -> session cookie + CSRF -> routes -> request.withActor ->
  * services -> RLS policies, column grants and HRDB triggers as hrdb_app.
@@ -13,11 +13,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyPluginAsync } from 'fastify';
 import { buildApp, type App } from '../../src/app.js';
 import { toTrustedUserId } from '../../src/auth/identity.js';
+import { hashSessionToken } from '../../src/auth/sessionToken.js';
 import { loadActor } from '../../src/authz/actor.js';
 import { withUserTransaction } from '../../src/db/transaction.js';
 import { addDays } from '../../src/lib/istDate.js';
 import { getDashboard } from '../../src/modules/dashboard/dashboard.service.js';
-import { integrationConfig } from '../helpers/config.js';
+import { e2eLoginOverride, integrationConfig } from '../helpers/config.js';
 import { signIdToken, testVerifier } from '../helpers/googleTokens.js';
 
 const APP_URL = process.env.HRDB_E2E_DATABASE_URL;
@@ -47,6 +48,27 @@ const rawRoutes: FastifyPluginAsync = async (app) => {
       await tx.query(`INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ($1, 'Raw', 'Raw Co', $2)`, [req.body.ownerId, req.body.phone]);
       return { inserted: true };
     }));
+  /** Q-3: changes a status directly, skipping the backend's Blacklisted check, to show 0008's trigger refuses. */
+  app.post<{ Body: { contactId: string; status: string } }>('/e2e-authz/raw-status', { preHandler: app.requireAuth }, (req) =>
+    req.withActor(async (tx) => {
+      const r = await tx.query('UPDATE public.contacts SET status = $2::public.contact_status WHERE id = $1', [req.body.contactId, req.body.status]);
+      return { updated: r.rowCount };
+    }));
+  /** Stage 4: hrdb_app tries to change, remove and forge audit rows (one transaction each); returns each SQLSTATE. */
+  app.post('/e2e-authz/raw-audit', { preHandler: app.requireAuth }, async (req) => {
+    const attempt = (sql: string) => req.withActor(async (tx) => { await tx.query(sql, []); return 'ok'; })
+      .catch((e: { code?: string }) => (e.code === 'forbidden' ? '42501' : String(e.code)));
+    return {
+      update: await attempt("UPDATE public.audit_log SET action = 'user.forged'"),
+      delete: await attempt('DELETE FROM public.audit_log'),
+      truncate: await attempt('TRUNCATE public.audit_log'),
+      forge: await attempt("INSERT INTO public.audit_log (action, entity_type, actor_id) VALUES ('contacts.exported', 'export', gen_random_uuid())"),
+    };
+  });
+  /** Stage 4: hrdb_app tries to hard-delete a contact, skipping the backend. */
+  app.post<{ Body: { contactId: string } }>('/e2e-authz/raw-hard-delete', { preHandler: app.requireAuth }, (req) =>
+    req.withActor(async (tx) => { await tx.query('DELETE FROM public.contacts WHERE id = $1', [req.body.contactId]); return { sqlstate: 'none' }; })
+      .catch((e: { code?: string }) => ({ sqlstate: e.code === 'forbidden' ? '42501' : String(e.code) })));
   /** Q-18: deactivates a user directly, skipping the service's admin rules, to show 0007 refuses at COMMIT. */
   app.post<{ Body: { userId: string } }>('/e2e-authz/raw-deactivate', { preHandler: app.requireAuth }, (req) =>
     req.withActor(async (tx) => {
@@ -87,18 +109,25 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
 
   let phoneSeq = 9_100_000_000;
   const newContact = (extra: Record<string, unknown> = {}) => ({ hrName: 'HR Person', company: 'Acme', phone: String(phoneSeq++), ...extra });
+  /** D-3: a contact's current version, as the client last read it (1 for an id that is not a contact). */
+  const versionOf = async (cid: string): Promise<number> =>
+    /^[0-9a-f-]{36}$/i.test(cid) ? ((await q<{ v: number }>('SELECT version AS v FROM public.contacts WHERE id = $1', [cid]))[0]?.v ?? 1) : 1;
+  /** PATCH a contact the way a client does: with the version it read. `body` may override it. */
+  const patchContact = async (who: string | Session, cid: string, body: Record<string, unknown>) =>
+    call(who, 'PATCH', `/api/contacts/${cid}`, { version: await versionOf(cid), ...body });
 
   beforeAll(async () => {
     assertThrowaway(APP_URL!, 'hrdb_app');
     assertThrowaway(ADMIN_URL!, 'postgres');
     admin = new pg.Client({ connectionString: ADMIN_URL });
     await admin.connect();
-    const markers = await q<{ m5: boolean; m6: boolean; m7: boolean }>(
+    const markers = await q<{ m5: boolean; m6: boolean; m7: boolean; m8: boolean }>(
       `SELECT coalesce(obj_description('public.contacts_write_guard()'::regprocedure, 'pg_proc'), '') LIKE 'HRDB migration 0005:%' AS m5,
               to_regprocedure('hrdb_auth.revoke_sessions_on_deactivation()') IS NOT NULL AS m6,
-              coalesce(obj_description(to_regprocedure('public.enforce_two_active_admins()'), 'pg_proc'), '') LIKE 'HRDB migration 0007:%' AS m7`);
-    if (!markers[0]!.m5 || !markers[0]!.m6 || !markers[0]!.m7) {
-      throw new Error('the throwaway database needs the proposed migrations 0005, 0006 and 0007 applied');
+              coalesce(obj_description(to_regprocedure('public.enforce_two_active_admins()'), 'pg_proc'), '') LIKE 'HRDB migration 0007:%' AS m7,
+              coalesce(obj_description(to_regprocedure('public.contacts_bump_version()'), 'pg_proc'), '') LIKE 'HRDB migration 0008:%' AS m8`);
+    if (!markers[0]!.m5 || !markers[0]!.m6 || !markers[0]!.m7 || !markers[0]!.m8) {
+      throw new Error('the throwaway database needs the proposed migrations 0005, 0006, 0007 and 0008 applied');
     }
 
     await q(`TRUNCATE hrdb_auth.sessions, public.status_history, public.contacts, public.uploads, public.hr_pitch, public.teams, public.users CASCADE`);
@@ -123,7 +152,7 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
       ($5, 'D:m_b1', 'd-m-b1@svce.ac.in', 'member', $7, true)`,
       [ID.mA1, ID.mA2, ID.mAoff, ID.mA3, ID.mB1, ID.teamA, ID.teamB]);
 
-    app = await buildApp({ config: integrationConfig({ DATABASE_URL: APP_URL! }), googleVerifier: testVerifier(), extraPlugins: [rawRoutes] });
+    app = await buildApp({ config: integrationConfig({ DATABASE_URL: APP_URL!, ...e2eLoginOverride() }), googleVerifier: testVerifier(), extraPlugins: [rawRoutes] });
     const { rows } = await app.db.query<{ u: string }>('SELECT current_user AS u');
     expect(rows[0]!.u).toBe('hrdb_app');
 
@@ -183,7 +212,7 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
     });
 
     it('a member edits the permitted fields of their own contact', async () => {
-      const res = await call(ID.mA1, 'PATCH', `/api/contacts/${cid}`, {
+      const res = await patchContact(ID.mA1, cid, {
         status: 'Email sent', followUpDate: '2027-01-15', notes: 'Sent deck', interviewMode: 'Online',
         hrCount: 2, transport: 'Own', internship: true, address: 'Chennai',
       });
@@ -194,15 +223,15 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
     it.each([['hrName', 'New HR'], ['company', 'New Co'], ['phone', '9000000001'], ['email', 'new@example.com']])(
       'a member cannot change %s (403 field_not_editable, nothing changed)', async (field, value) => {
         const before = (await q('SELECT hr_name, company, phone, email, status FROM public.contacts WHERE id = $1', [cid]))[0];
-        const res = await call(ID.mA1, 'PATCH', `/api/contacts/${cid}`, { status: 'Awaiting response', [field]: value });
+        const res = await patchContact(ID.mA1, cid, { status: 'Awaiting response', [field]: value });
         expect(res.statusCode).toBe(403);
         expect(res.json().error.code).toBe('field_not_editable');
         expect((await q('SELECT hr_name, company, phone, email, status FROM public.contacts WHERE id = $1', [cid]))[0]).toEqual(before);
       });
 
     it('a member cannot change owner or creator through PATCH (400)', async () => {
-      expect((await call(ID.mA1, 'PATCH', `/api/contacts/${cid}`, { ownerId: ID.mA2 })).statusCode).toBe(400);
-      expect((await call(ID.mA1, 'PATCH', `/api/contacts/${cid}`, { createdBy: ID.admin })).statusCode).toBe(400);
+      expect((await patchContact(ID.mA1, cid, { ownerId: ID.mA2 })).statusCode).toBe(400);
+      expect((await patchContact(ID.mA1, cid, { createdBy: ID.admin })).statusCode).toBe(400);
     });
 
     it('a member cannot reassign (403)', async () => {
@@ -212,7 +241,7 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
     });
 
     it('the ED can change the identifying fields', async () => {
-      const res = await call(ID.edA, 'PATCH', `/api/contacts/${cid}`, { hrName: 'Renamed HR', company: 'Renamed Co' });
+      const res = await patchContact(ID.edA, cid, { hrName: 'Renamed HR', company: 'Renamed Co' });
       expect(res.statusCode).toBe(200);
       expect(res.json()).toMatchObject({ hrName: 'Renamed HR', company: 'Renamed Co' });
     });
@@ -239,7 +268,7 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
       ['a contact that does not exist', () => id('999999')],
       ['a malformed id', () => 'not-a-uuid'],
     ])('a member gets 404 for %s (read, history, edit)', async (_l, cid) => {
-      for (const [m, u, body] of [['GET', `/api/contacts/${cid()}`], ['GET', `/api/contacts/${cid()}/history`], ['PATCH', `/api/contacts/${cid()}`, { notes: 'x' }]] as const) {
+      for (const [m, u, body] of [['GET', `/api/contacts/${cid()}`], ['GET', `/api/contacts/${cid()}/history`], ['PATCH', `/api/contacts/${cid()}`, { version: 1, notes: 'x' }]] as const) {
         const res = await call(ID.mA1, m, u, body);
         expect(res.statusCode, `${m} ${u}`).toBe(404);
         expect(res.json().error.code).toBe('not_found');
@@ -251,7 +280,7 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
       expect(owners.has(ID.mB1)).toBe(false);
       expect(owners.has(ID.mA2)).toBe(true);
       expect((await call(ID.edA, 'GET', `/api/contacts/${otherTeam}`)).statusCode).toBe(404);
-      expect((await call(ID.edA, 'PATCH', `/api/contacts/${otherTeam}`, { notes: 'x' })).statusCode).toBe(404);
+      expect((await patchContact(ID.edA, otherTeam, { notes: 'x' })).statusCode).toBe(404);
       expect((await call(ID.edA, 'POST', `/api/contacts/${otherTeam}/reassign`, { ownerId: ID.mA1 })).statusCode).toBe(404);
     });
 
@@ -323,7 +352,7 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
       const phone = String(phoneSeq++);
       expect((await call(ID.mB1, 'POST', '/api/contacts', newContact({ phone, email: 'dup.hr@example.com' }))).statusCode).toBe(201);
       // Another team cannot see the original; the answer is the same generic conflict either way.
-      const byPhone = await call(ID.mA1, 'POST', '/api/contacts', newContact({ phone: `+${phone.slice(0, 5)} ${phone.slice(5)}` }));
+      const byPhone = await call(ID.mA1, 'POST', '/api/contacts', newContact({ phone: `+91 ${phone.slice(0, 5)} ${phone.slice(5)}` }));
       const byEmail = await call(ID.mA1, 'POST', '/api/contacts', newContact({ email: ' DUP.HR@example.com ' }));
       for (const res of [byPhone, byEmail]) {
         expect(res.statusCode).toBe(409);
@@ -337,9 +366,9 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
     let cid: string;
     beforeAll(async () => {
       cid = (await call(ID.mA1, 'POST', '/api/contacts', newContact())).json().id;
-      await call(ID.mA1, 'PATCH', `/api/contacts/${cid}`, { status: 'Email sent' });
-      await call(ID.edA, 'PATCH', `/api/contacts/${cid}`, { status: 'Awaiting response' });
-      await call(ID.admin, 'PATCH', `/api/contacts/${cid}`, { status: 'Accepted invite' });
+      await patchContact(ID.mA1, cid, { status: 'Email sent' });
+      await patchContact(ID.edA, cid, { status: 'Awaiting response' });
+      await patchContact(ID.admin, cid, { status: 'Accepted invite' });
     });
 
     it('a member sees their own changes as "You" and others as a role label, never a name', async () => {
@@ -657,11 +686,12 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
         expect(res.statusCode, `${key}: ${res.body}`).toBe(201);
         made[key] = res.json().id;
       };
-      // Team A, owned by m_a1 (created by ed_a): eight contacts at "B5-Alpha".
+      // Team A, owned by m_a1 (created by ed_a unless noted): eight contacts at "B5-Alpha".
       await mk(ID.edA, 'zara', { ownerId: ID.mA1, company: 'B5-Alpha', hrName: 'Zara Iyer', email: 'zara@alpha.example', status: 'Email sent', interviewMode: 'Online', internship: true, followUpDate: day(-3) });
       await mk(ID.edA, 'arun', { ownerId: ID.mA1, company: 'B5-Alpha', hrName: 'arun Kumar', phone: '+91 98400 12345', status: 'Not contacted', interviewMode: 'Offline', followUpDate: day(0) });
       await mk(ID.edA, 'meena', { ownerId: ID.mA1, company: 'B5-Alpha', hrName: 'Meena R', status: 'Awaiting response', followUpDate: day(5) });
-      await mk(ID.edA, 'pct', { ownerId: ID.mA1, company: 'B5-Alpha', hrName: '100% Match', status: 'Blacklisted', followUpDate: day(-1) });
+      // Q-3 (D-2): only an admin may create a contact as Blacklisted.
+      await mk(ID.admin, 'pct', { ownerId: ID.mA1, company: 'B5-Alpha', hrName: '100% Match', status: 'Blacklisted', followUpDate: day(-1) });
       await mk(ID.edA, 'under', { ownerId: ID.mA1, company: 'B5-Alpha', hrName: 'snake_case HR', status: 'Accepted invite' });
       await mk(ID.edA, 'far', { ownerId: ID.mA1, company: 'B5-Alpha', hrName: 'Far Future', followUpDate: day(30) });
       await mk(ID.admin, 'byAdmin', { ownerId: ID.mA1, company: 'B5-Alpha', hrName: 'Admin Made' });
@@ -845,8 +875,8 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
     });
 
     it('D6: history authors follow the same rule (ids only when readable)', async () => {
-      expect((await call(ID.admin, 'PATCH', `/api/contacts/${made.meena}`, { status: 'Call postponed' })).statusCode).toBe(200);
-      expect((await call(ID.mA1, 'PATCH', `/api/contacts/${made.meena}`, { status: 'Email sent' })).statusCode).toBe(200);
+      expect((await patchContact(ID.admin, made.meena!, { status: 'Call postponed' })).statusCode).toBe(200);
+      expect((await patchContact(ID.mA1, made.meena!, { status: 'Email sent' })).statusCode).toBe(200);
       const items = (await call(ID.mA1, 'GET', `/api/contacts/${made.meena}/history`)).json().items as { changedBy: Record<string, unknown> }[];
       const body = JSON.stringify(items);
       expect(body).not.toContain(ID.admin);
@@ -858,14 +888,14 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
 
     it('responses carry exactly the documented fields (serialised through the response schema)', async () => {
       const keys = ['id', 'ownerId', 'owner', 'hrName', 'company', 'phone', 'email', 'interviewMode', 'hrCount', 'transport', 'internship',
-        'address', 'status', 'followUpDate', 'notes', 'createdBy', 'creator', 'createdAt', 'updatedAt'].sort();
+        'address', 'status', 'followUpDate', 'notes', 'createdBy', 'creator', 'createdAt', 'updatedAt', 'version'].sort();
       const detail = (await call(ID.admin, 'GET', `/api/contacts/${made.zara}`)).json();
       expect(Object.keys(detail).sort()).toEqual(keys);
       const listed = (await list(ID.admin, `${A}&pageSize=1`)).items[0]!;
       expect(Object.keys(listed).sort()).toEqual(keys);
       const created = (await call(ID.edA, 'POST', '/api/contacts', newContact({ ownerId: ID.mA1, company: 'B5-Keys' }))).json();
       expect(Object.keys(created).sort()).toEqual(keys);
-      const patched = (await call(ID.edA, 'PATCH', `/api/contacts/${created.id}`, { notes: 'n' })).json();
+      const patched = (await patchContact(ID.edA, created.id, { notes: 'n' })).json();
       expect(Object.keys(patched).sort()).toEqual(keys);
       const moved = (await call(ID.edA, 'POST', `/api/contacts/${created.id}/reassign`, { ownerId: ID.mA2 })).json();
       expect(Object.keys(moved).sort()).toEqual(keys);
@@ -879,7 +909,7 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
       for (const key of ['owner', 'creator', 'createdAt', 'updatedAt', 'id', 'created_at']) {
         const create = await call(ID.edA, 'POST', '/api/contacts', newContact({ ownerId: ID.mA1, [key]: key === 'owner' || key === 'creator' ? { id: ID.mA2 } : '2020-01-01T00:00:00Z' }));
         expect(create.statusCode, `create ${key}`).toBe(400);
-        const edit = await call(ID.edA, 'PATCH', `/api/contacts/${made.far}`, { [key]: key === 'owner' || key === 'creator' ? { id: ID.mA2 } : '2020-01-01T00:00:00Z' });
+        const edit = await patchContact(ID.edA, made.far!, { [key]: key === 'owner' || key === 'creator' ? { id: ID.mA2 } : '2020-01-01T00:00:00Z' });
         expect(edit.statusCode, `edit ${key}`).toBe(400);
       }
       expect((await call(ID.admin, 'GET', `/api/contacts/${made.far}`)).json().ownerId).toBe(ID.mA1);
@@ -1431,8 +1461,13 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
       return res.json() as Dash;
     };
     /** The service called directly as the given user (hrdb_app, RLS), with a fixed "today". */
-    const dashAt = (userId: string, today: string, query: { from?: string; to?: string } = {}) =>
-      withUserTransaction(app.db, toTrustedUserId(userId), async (tx) => getDashboard(tx, await loadActor(tx, userId), query, { today }), { readOnly: true });
+    // Stage 7: the direct service call carries the user's session like a request does (under 0011 the
+    // database takes the identity only from a verified session).
+    const dashAt = async (userId: string, today: string, query: { from?: string; to?: string } = {}) => {
+      const s = sessions.get(userId) ?? await signIn(userId, (await q<{ email: string }>('SELECT email FROM public.users WHERE id = $1', [userId]))[0]!.email);
+      return withUserTransaction(app.db, toTrustedUserId(userId), async (tx) => getDashboard(tx, await loadActor(tx, userId), query, { today }),
+        { readOnly: true, tokenHash: hashSessionToken(s.token) });
+    };
 
     beforeAll(async () => {
       T = (await q<{ d: string }>(`SELECT ((now() AT TIME ZONE 'Asia/Kolkata')::date)::text AS d`))[0]!.d;
@@ -1708,7 +1743,17 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
     it('two simultaneous replacements of the same admin: exactly one succeeds; the outgoing admin is signed out', async () => {
       const admin2 = await signIn(ID.admin2, 'd-admin2@svce.ac.in');
       expect((await call(admin2, 'GET', '/api/users')).statusCode).toBe(200);
-      const [r1, r2] = await Promise.all([replace(ID.admin, ID.admin2, ID.mA2), replace(ID.admin, ID.admin2, ID.mB1)]);
+      // Q-51 (approved 2026-12-05): only a user who owns no contacts can become an admin. mA2 and mB1 own
+      // contacts by now (earlier tests), so the race uses two new members who own none (Stage 8.1).
+      // The refusal for an owner is tested separately ('Q-51: a user who owns contacts ...').
+      const candidate = async (n: number) => {
+        const res = await call(ID.admin, 'POST', '/api/users', { name: `D:q51 candidate ${n}`, email: `d-q51-candidate${n}@svce.ac.in`, teamId: ID.teamA });
+        expect(res.statusCode, res.body).toBe(201);
+        return res.json().id as string;
+      };
+      const [candA, candB] = [await candidate(1), await candidate(2)];
+      expect((await q<{ n: number }>('SELECT count(*)::int AS n FROM public.contacts WHERE owner_id = ANY($1::uuid[])', [[candA, candB]]))[0]!.n).toBe(0);
+      const [r1, r2] = await Promise.all([replace(ID.admin, ID.admin2, candA), replace(ID.admin, ID.admin2, candB)]);
       expect([r1.statusCode, r2.statusCode].sort()).toEqual([200, 409]);
       const won = r1.statusCode === 200 ? r1 : r2;
       const lost = r1.statusCode === 200 ? r2 : r1;
@@ -1718,7 +1763,7 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
       expect(won.json().outgoing).toMatchObject({ id: ID.admin2, role: 'admin', isActive: false });
       expect(await activeAdmins()).toEqual([ID.admin, winner.id].sort());
       expect((await call(admin2, 'GET', '/api/users')).statusCode).toBe(401); // 0006: sessions revoked
-      const loserId = winner.id === ID.mA2 ? ID.mB1 : ID.mA2;
+      const loserId = winner.id === candA ? candB : candA;
       expect((await q<{ role: string }>('SELECT role::text AS role FROM public.users WHERE id = $1', [loserId]))[0]!.role).toBe('member');
     });
 
@@ -1728,10 +1773,1044 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
     });
   });
 
+  describe('Stage 3: canonical phones (D-1), admin-only Blacklisted (D-2), contact versions (D-3)', () => {
+    let n = 8_800_000_000;
+    const fresh = () => String(n++);
+    const spaced = (p: string) => `${p.slice(0, 5)} ${p.slice(5)}`;
+    const row = async (cid: string) =>
+      (await q<{ phone: string; status: string; notes: string | null; version: number }>('SELECT phone, status::text AS status, notes, version FROM public.contacts WHERE id = $1', [cid]))[0]!;
+
+    describe('D-1: one canonical phone number', () => {
+      it('every accepted spelling is stored and returned as the 10 canonical digits', async () => {
+        for (const make of [(p: string) => `+91 ${spaced(p)}`, (p: string) => `0${p}`, (p: string) => `91${p}`, (p: string) => `(+91) ${p.slice(0, 5)}-${p.slice(5)}`, spaced]) {
+          const p = fresh();
+          const res = await call(ID.mA1, 'POST', '/api/contacts', newContact({ phone: make(p) }));
+          expect(res.statusCode, make(p)).toBe(201);
+          expect(res.json().phone).toBe(p);
+          expect((await row(res.json().id)).phone).toBe(p);
+        }
+      });
+
+      it('equivalent spellings of an existing number are duplicates (409), across teams too; nothing is added', async () => {
+        const p = fresh();
+        expect((await call(ID.mB1, 'POST', '/api/contacts', newContact({ phone: `+91-${p.slice(0, 5)}-${p.slice(5)}` }))).statusCode).toBe(201);
+        const before = (await q<{ n: number }>('SELECT count(*)::int AS n FROM public.contacts'))[0]!.n;
+        for (const variant of [p, `+91 ${spaced(p)}`, `0${spaced(p)}`, `91 ${p}`, `(${p.slice(0, 5)}) ${p.slice(5)}`, ` ${p} `]) {
+          const res = await call(ID.mA1, 'POST', '/api/contacts', newContact({ phone: variant }));
+          expect(res.statusCode, variant).toBe(409);
+          expect(res.json().error.code).toBe('duplicate_contact');
+        }
+        expect((await q<{ n: number }>('SELECT count(*)::int AS n FROM public.contacts'))[0]!.n).toBe(before);
+      });
+
+      it('invalid, ambiguous and empty numbers are refused with 400 and a reason; nothing is stored', async () => {
+        const before = (await q<{ n: number }>('SELECT count(*)::int AS n FROM public.contacts'))[0]!.n;
+        for (const phone of ['', '   ', '+1 415 555 0100', '+98765 43210', '0091 98765 43210', '98765 4321', '0987654321', '98765 43210 ext 5', '98765/43210']) {
+          const res = await call(ID.mA1, 'POST', '/api/contacts', newContact({ phone }));
+          expect(res.statusCode, JSON.stringify(phone)).toBe(400);
+          expect(res.json().error.code).toBe('validation_failed');
+          expect(JSON.stringify(res.json().error.details)).toMatch(/phone/);
+        }
+        expect((await call(ID.mA1, 'POST', '/api/contacts', { hrName: 'H', company: 'C', phone: null })).statusCode).toBe(400);
+        expect((await call(ID.mA1, 'POST', '/api/contacts', { hrName: 'H', company: 'C' })).statusCode).toBe(400);
+        expect((await q<{ n: number }>('SELECT count(*)::int AS n FROM public.contacts'))[0]!.n).toBe(before);
+      });
+
+      it('an ED editing a phone: the same number respelled is unchanged; another contact\'s number is a duplicate', async () => {
+        const mine = fresh(); const theirs = fresh();
+        const cid = (await call(ID.edA, 'POST', '/api/contacts', newContact({ ownerId: ID.mA1, phone: mine }))).json().id as string;
+        expect((await call(ID.edA, 'POST', '/api/contacts', newContact({ ownerId: ID.mA3, phone: theirs }))).statusCode).toBe(201);
+        const same = await patchContact(ID.edA, cid, { phone: `+91 ${spaced(mine)}` });
+        expect(same.statusCode).toBe(200);
+        expect(same.json().phone).toBe(mine);
+        const clash = await patchContact(ID.edA, cid, { phone: `0${theirs}` });
+        expect([clash.statusCode, clash.json().error.code]).toEqual([409, 'duplicate_contact']);
+        expect((await patchContact(ID.edA, cid, { phone: '+44 20 7946 0958' })).statusCode).toBe(400);
+        expect((await row(cid)).phone).toBe(mine);
+      });
+
+      it('the database refuses a non-canonical phone even when the backend validation is skipped (422 invalid_phone)', async () => {
+        const res = await call(ID.mA1, 'POST', '/e2e-authz/raw-contact', { ownerId: ID.mA1, phone: `+91 ${spaced(fresh())}` });
+        expect([res.statusCode, res.json().error.code]).toEqual([422, 'invalid_phone']);
+        expect(res.body).not.toMatch(/contacts_phone_canonical|Failing row/);
+      });
+
+      it('searching a complete number in any spelling finds it', async () => {
+        const p = fresh();
+        const cid = (await call(ID.mA1, 'POST', '/api/contacts', newContact({ phone: p }))).json().id as string;
+        for (const term of [`+91 ${spaced(p)}`, `0${p}`, spaced(p)]) {
+          const items = (await call(ID.mA1, 'GET', `/api/contacts?q=${encodeURIComponent(term)}`)).json().items as { id: string }[];
+          expect(items.map((i) => i.id), term).toEqual([cid]);
+        }
+      });
+    });
+
+    describe('D-2: only an admin sets or clears Blacklisted (Q-3)', () => {
+      let cid: string;
+      beforeAll(async () => {
+        cid = (await call(ID.edA, 'POST', '/api/contacts', newContact({ ownerId: ID.mA1 }))).json().id;
+      });
+
+      it.each([['member (owner)', ID.mA1], ['ED (team)', ID.edA]])('%s cannot set Blacklisted: 403 blacklist_admin_only, nothing changes', async (_l, who) => {
+        const before = await row(cid);
+        const res = await patchContact(who, cid, { status: 'Blacklisted', notes: 'should not save' });
+        expect(res.statusCode).toBe(403);
+        expect(res.json()).toEqual({ error: { code: 'blacklist_admin_only', message: 'Only an admin can set or clear Blacklisted' } });
+        expect(await row(cid)).toEqual(before);
+      });
+
+      it.each([['member', ID.mA1, {}], ['ED', ID.edA, { ownerId: ID.mA1 }]] as const)('a %s cannot create a Blacklisted contact (403)', async (_l, who, extra) => {
+        const res = await call(who, 'POST', '/api/contacts', newContact({ ...extra, status: 'Blacklisted' }));
+        expect([res.statusCode, res.json().error.code]).toEqual([403, 'blacklist_admin_only']);
+      });
+
+      it('the database refuses a member\'s Blacklisted change even when the backend check is skipped (403)', async () => {
+        const res = await call(ID.mA1, 'POST', '/e2e-authz/raw-status', { contactId: cid, status: 'Blacklisted' });
+        expect([res.statusCode, res.json().error.code]).toEqual([403, 'forbidden']);
+        expect((await row(cid)).status).not.toBe('Blacklisted');
+      });
+
+      it('the admin sets Blacklisted; the history records it', async () => {
+        const res = await patchContact(ID.admin, cid, { status: 'Blacklisted' });
+        expect(res.statusCode).toBe(200);
+        expect(res.json().status).toBe('Blacklisted');
+        const h = (await call(ID.admin, 'GET', `/api/contacts/${cid}/history`)).json().items as { newStatus: string }[];
+        expect(h.at(-1)!.newStatus).toBe('Blacklisted');
+      });
+
+      it('members and EDs cannot clear it, by the API or directly; they may still edit other fields', async () => {
+        for (const who of [ID.mA1, ID.edA]) {
+          for (const status of ['Not contacted', 'Email sent']) {
+            const res = await patchContact(who, cid, { status });
+            expect([res.statusCode, res.json().error.code], `${who} -> ${status}`).toEqual([403, 'blacklist_admin_only']);
+          }
+          const raw = await call(who, 'POST', '/e2e-authz/raw-status', { contactId: cid, status: 'Email sent' });
+          expect(raw.statusCode).toBe(403);
+        }
+        expect((await row(cid)).status).toBe('Blacklisted');
+        const notes = await patchContact(ID.mA1, cid, { notes: 'Do not call again' });
+        expect(notes.statusCode).toBe(200);
+        expect(notes.json()).toMatchObject({ status: 'Blacklisted', notes: 'Do not call again' });
+      });
+
+      it('the admin clears it; the other transitions stay open to members and EDs', async () => {
+        expect((await patchContact(ID.admin, cid, { status: 'Not contacted' })).statusCode).toBe(200);
+        expect((await patchContact(ID.mA1, cid, { status: 'Email sent' })).statusCode).toBe(200);
+        expect((await patchContact(ID.mA1, cid, { status: 'Call postponed', followUpDate: '2027-02-01' })).statusCode).toBe(200);
+        expect((await patchContact(ID.edA, cid, { status: 'Accepted invite' })).statusCode).toBe(200);
+        expect((await row(cid)).status).toBe('Accepted invite');
+      });
+
+      it('the admin may create a Blacklisted contact', async () => {
+        const res = await call(ID.admin, 'POST', '/api/contacts', newContact({ ownerId: ID.mB1, status: 'Blacklisted' }));
+        expect([res.statusCode, res.json().status]).toEqual([201, 'Blacklisted']);
+      });
+    });
+
+    describe('D-3: optimistic concurrency', () => {
+      it('a new contact is version 1, and every saved edit returns the next version', async () => {
+        const created = (await call(ID.mA1, 'POST', '/api/contacts', newContact())).json();
+        expect(created.version).toBe(1);
+        const one = await call(ID.mA1, 'PATCH', `/api/contacts/${created.id}`, { version: 1, notes: 'first' });
+        expect([one.statusCode, one.json().version]).toEqual([200, 2]);
+        const two = await call(ID.mA1, 'PATCH', `/api/contacts/${created.id}`, { version: 2, notes: 'second' });
+        expect([two.statusCode, two.json().version]).toEqual([200, 3]);
+        expect((await call(ID.mA1, 'GET', `/api/contacts/${created.id}`)).json().version).toBe(3);
+      });
+
+      it('a stale version is 409 version_conflict and the latest saved data is kept', async () => {
+        const cid = (await call(ID.edA, 'POST', '/api/contacts', newContact({ ownerId: ID.mA1 }))).json().id as string;
+        expect((await call(ID.edA, 'PATCH', `/api/contacts/${cid}`, { version: 1, notes: 'saved by the ED' })).statusCode).toBe(200);
+        const stale = await call(ID.mA1, 'PATCH', `/api/contacts/${cid}`, { version: 1, notes: 'overwrite attempt', status: 'Email sent' });
+        expect(stale.statusCode).toBe(409);
+        expect(stale.json()).toEqual({ error: { code: 'version_conflict', message: expect.stringMatching(/changed by someone else/) } });
+        expect(await row(cid)).toMatchObject({ notes: 'saved by the ED', status: 'Not contacted', version: 2 });
+        const future = await call(ID.mA1, 'PATCH', `/api/contacts/${cid}`, { version: 99, notes: 'x' });
+        expect(future.statusCode).toBe(409);
+      });
+
+      it('two simultaneous edits of the same version: exactly one is saved, the other is 409; a reload-and-retry succeeds', async () => {
+        const cid = (await call(ID.edA, 'POST', '/api/contacts', newContact({ ownerId: ID.mA1 }))).json().id as string;
+        const [a, b] = await Promise.all([
+          call(ID.mA1, 'PATCH', `/api/contacts/${cid}`, { version: 1, notes: 'from the member', status: 'Email sent' }),
+          call(ID.edA, 'PATCH', `/api/contacts/${cid}`, { version: 1, notes: 'from the ED', hrName: 'Changed by ED' }),
+        ]);
+        expect([a.statusCode, b.statusCode].sort()).toEqual([200, 409]);
+        const won = a.statusCode === 200 ? a : b;
+        const lost = a.statusCode === 200 ? b : a;
+        expect(lost.json().error.code).toBe('version_conflict');
+        const saved = await row(cid);
+        expect(saved.version).toBe(2);
+        expect(saved.notes).toBe(won.json().notes);
+        // The loser reloads (GET) and applies their change to the latest version.
+        const latest = (await call(lost === a ? ID.mA1 : ID.edA, 'GET', `/api/contacts/${cid}`)).json();
+        expect(latest.version).toBe(2);
+        const retry = await call(lost === a ? ID.mA1 : ID.edA, 'PATCH', `/api/contacts/${cid}`, { version: latest.version, notes: 'retried after reload' });
+        expect([retry.statusCode, retry.json().version, retry.json().notes]).toEqual([200, 3, 'retried after reload']);
+      });
+
+      it('a reassignment moves the version on, so an edit based on the old owner is refused', async () => {
+        const cid = (await call(ID.edA, 'POST', '/api/contacts', newContact({ ownerId: ID.mA1 }))).json().id as string;
+        const moved = await call(ID.edA, 'POST', `/api/contacts/${cid}/reassign`, { ownerId: ID.mA3 });
+        expect([moved.statusCode, moved.json().version]).toEqual([200, 2]);
+        expect((await call(ID.edA, 'PATCH', `/api/contacts/${cid}`, { version: 1, notes: 'x' })).statusCode).toBe(409);
+      });
+
+      it('version is required, and cannot be the only field; it cannot be set by a client', async () => {
+        const cid = (await call(ID.mA1, 'POST', '/api/contacts', newContact())).json().id as string;
+        for (const body of [{ notes: 'no version' }, { version: 1 }, { version: '1', notes: 'x' }, { version: 0, notes: 'x' }, { version: 1.5, notes: 'x' }]) {
+          expect((await call(ID.mA1, 'PATCH', `/api/contacts/${cid}`, body)).statusCode, JSON.stringify(body)).toBe(400);
+        }
+        expect((await call(ID.mA1, 'POST', '/api/contacts', newContact({ version: 7 }))).statusCode).toBe(400);
+        expect((await row(cid)).version).toBe(1);
+      });
+    });
+  });
+
+  describe('Stage 4: audit log, deletion, transfers, export, import (0009)', () => {
+    const S4 = {
+      teamC: id('51'), edC: id('41'), mC1: id('42'), mC2: id('43'), mC3: id('44'),
+      teamD: id('52'), edD: id('45'), mD1: id('46'),
+    };
+    let n = 6_600_000_000; // the dashboard block uses 77..., Stage 3 88...
+    const fresh = () => String(n++);
+    const create = async (who: string, ownerId: string | undefined, extra: Record<string, unknown> = {}) => {
+      const res = await call(who, 'POST', '/api/contacts', newContact({ phone: fresh(), ...(ownerId === undefined ? {} : { ownerId }), ...extra }));
+      expect(res.statusCode, res.body).toBe(201);
+      return res.json() as { id: string; phone: string; version: number };
+    };
+    const ownerOf = async (cid: string) => (await q<{ o: string }>('SELECT owner_id::text AS o FROM public.contacts WHERE id = $1', [cid]))[0]!.o;
+    const audits = async (where: string, params: unknown[] = []) =>
+      q<{ action: string; actor_id: string | null; system_actor: string | null; entity_id: string | null; details: Record<string, unknown> | null; before: unknown; after: unknown }>(
+        `SELECT action, actor_id::text AS actor_id, system_actor, entity_id::text AS entity_id, details, before, after FROM public.audit_log WHERE ${where} ORDER BY id`, params);
+    const errCode = async (p: ReturnType<typeof call>) => { const r = await p; return [r.statusCode, r.json().error?.code] as [number, string | undefined]; };
+    const raw = (who: string, url: string, payload: object) =>
+      app.inject({ method: 'POST', url, headers: { cookie: `hrdb_session=${sessions.get(who)!.token}`, origin: ORIGIN, 'x-csrf-token': sessions.get(who)!.csrf }, payload });
+
+    beforeAll(async () => {
+      const marker = await q<{ m9: boolean }>(
+        `SELECT coalesce(obj_description(to_regprocedure('public.contact_soft_delete(uuid, integer, text)'), 'pg_proc'), '') LIKE 'HRDB migration 0009:%' AS m9`);
+      if (!marker[0]!.m9) throw new Error('the throwaway database needs the proposed migration 0009 applied');
+      await q(`INSERT INTO public.users (id, name, email, role, team_id, is_active) VALUES
+        ($1, 'D:ed_c', 'd-ed-c@svce.ac.in', 'ed', NULL, true), ($2, 'D:ed_d', 'd-ed-d@svce.ac.in', 'ed', NULL, true)`, [S4.edC, S4.edD]);
+      await q(`INSERT INTO public.teams (id, name, ed_id) VALUES ($1, 'D:s4 team C', $2), ($3, 'D:s4 team D', $4)`, [S4.teamC, S4.edC, S4.teamD, S4.edD]);
+      await q(`UPDATE public.users SET team_id = $1 WHERE id = $2`, [S4.teamC, S4.edC]);
+      await q(`UPDATE public.users SET team_id = $1 WHERE id = $2`, [S4.teamD, S4.edD]);
+      await q(`INSERT INTO public.users (id, name, email, role, team_id, is_active) VALUES
+        ($1, 'D:m_c1', 'd-m-c1@svce.ac.in', 'member', $5, true), ($2, 'D:m_c2', 'd-m-c2@svce.ac.in', 'member', $5, true),
+        ($3, 'D:m_c3', 'd-m-c3@svce.ac.in', 'member', $5, true), ($4, 'D:m_d1', 'd-m-d1@svce.ac.in', 'member', $6, true)`,
+        [S4.mC1, S4.mC2, S4.mC3, S4.mD1, S4.teamC, S4.teamD]);
+      await signIn(S4.edC, 'd-ed-c@svce.ac.in');
+      await signIn(S4.edD, 'd-ed-d@svce.ac.in');
+      await signIn(S4.mC1, 'd-m-c1@svce.ac.in');
+      await signIn(S4.mC2, 'd-m-c2@svce.ac.in');
+      await signIn(S4.mD1, 'd-m-d1@svce.ac.in');
+    });
+
+    describe('feature 1: admin action audit log', () => {
+      it('an admin change is recorded by the database: actor, action, record, before/after, no email or name values', async () => {
+        const res = await call(ID.admin, 'POST', '/api/users', { name: 'D:audit_target', email: 'd-audit-target@svce.ac.in', teamId: S4.teamD });
+        expect(res.statusCode).toBe(201);
+        const uid = res.json().id as string;
+        expect((await call(ID.admin, 'PATCH', `/api/users/${uid}`, { isActive: false, name: 'D:audit renamed' })).statusCode).toBe(200);
+        const list = await call(ID.admin, 'GET', `/api/audit-log?entityType=user&entityId=${uid}`);
+        expect(list.statusCode).toBe(200);
+        const items = list.json().items as { action: string; actor: { kind: string; id: string | null; label: string }; before: unknown; after: unknown; details: unknown }[];
+        expect(items.map((i) => i.action)).toEqual(['user.updated', 'user.created']); // newest first
+        for (const i of items) expect(i.actor).toEqual({ kind: 'user', id: ID.admin, label: 'D:admin' });
+        expect(items[0]).toMatchObject({ before: { is_active: true }, after: { is_active: false }, details: { changed: ['is_active', 'name'] } });
+        expect(JSON.stringify(items)).not.toMatch(/d-audit-target|audit renamed|D:audit_target/);
+      });
+
+      it('signing in links the Google account as user.linked without the Google subject', async () => {
+        const rows = await audits(`action = 'user.linked' AND entity_id = $1`, [S4.mC1]);
+        expect(rows).toHaveLength(1);
+        expect(JSON.stringify(rows)).not.toContain(`sub-${S4.mC1}`);
+      });
+
+      it('the earlier admin replacement left one user.admin_replaced event, by the admin who made it', async () => {
+        const rows = await audits(`action = 'user.admin_replaced'`);
+        expect(rows).toHaveLength(1);
+        expect(rows[0]).toMatchObject({ actor_id: ID.admin, details: { outgoing_admin_id: ID.admin2 } });
+      });
+
+      it('only admins read the audit log', async () => {
+        expect((await call(S4.edC, 'GET', '/api/audit-log')).statusCode).toBe(403);
+        expect((await call(S4.mC1, 'GET', '/api/audit-log')).statusCode).toBe(403);
+        const page = await call(ID.admin, 'GET', '/api/audit-log?pageSize=5&page=1');
+        expect(page.json().page).toMatchObject({ page: 1, pageSize: 5 });
+        expect(page.json().items).toHaveLength(5);
+      });
+
+      it('the application cannot change, remove or forge audit rows, even skipping the backend', async () => {
+        expect((await raw(ID.admin, '/e2e-authz/raw-audit', {})).json()).toEqual({ update: '42501', delete: '42501', truncate: '42501', forge: '42501' });
+      });
+    });
+
+    describe('feature 2: contact deletion (soft, audited, admin restore)', () => {
+      it('members cannot delete; an ED cannot delete another team\'s contact (404); stale versions and missing reasons are refused', async () => {
+        const c = await create(S4.edC, S4.mC1);
+        expect((await call(S4.mC1, 'POST', `/api/contacts/${c.id}/delete`, { version: c.version, reason: 'mine to delete' })).statusCode).toBe(403);
+        expect(await errCode(call(S4.edD, 'POST', `/api/contacts/${c.id}/delete`, { version: c.version, reason: 'not my team' }))).toEqual([404, 'not_found']);
+        expect(await errCode(call(S4.edC, 'POST', `/api/contacts/${c.id}/delete`, { version: c.version + 1, reason: 'stale copy' }))).toEqual([409, 'version_conflict']);
+        expect((await call(S4.edC, 'POST', `/api/contacts/${c.id}/delete`, { version: c.version, reason: ' x ' })).statusCode).toBe(400);
+        expect((await call(S4.edC, 'POST', `/api/contacts/${c.id}/delete`, { version: c.version })).statusCode).toBe(400);
+        expect((await call(S4.edC, 'GET', `/api/contacts/${c.id}`)).statusCode).toBe(200);
+      });
+
+      it('a Blacklisted contact is never deleted, not even by an admin (Q-4)', async () => {
+        const c = await create(ID.admin, S4.mC1, { status: 'Blacklisted' });
+        expect(await errCode(call(ID.admin, 'POST', `/api/contacts/${c.id}/delete`, { version: c.version, reason: 'try anyway' }))).toEqual([409, 'blacklisted_not_deletable']);
+      });
+
+      it('the team ED deletes: hidden everywhere, history kept, phone free again, audited; only an admin restores', async () => {
+        const c = await create(S4.edC, S4.mC1);
+        expect((await patchContact(S4.mC1, c.id, { status: 'Email sent' })).statusCode).toBe(200);
+        const history = Number((await q<{ n: string }>('SELECT count(*) AS n FROM public.status_history WHERE contact_id = $1', [c.id]))[0]!.n);
+        const del = await call(S4.edC, 'POST', `/api/contacts/${c.id}/delete`, { version: await versionOf(c.id), reason: 'Wrong company entered' });
+        expect(del.statusCode, del.body).toBe(200);
+        expect(del.json()).toEqual({ id: c.id, deleted: true });
+        for (const who of [S4.mC1, S4.edC, ID.admin]) {
+          expect((await call(who, 'GET', `/api/contacts/${c.id}`)).statusCode).toBe(404);
+          expect((await call(who, 'GET', `/api/contacts/${c.id}/history`)).statusCode).toBe(404);
+          expect((await call(who, 'GET', `/api/contacts?q=${c.phone}`)).json().page.total).toBe(0);
+        }
+        expect(Number((await q<{ n: string }>('SELECT count(*) AS n FROM public.status_history WHERE contact_id = $1', [c.id]))[0]!.n)).toBe(history);
+        const ev = await audits(`action = 'contact.deleted' AND entity_id = $1`, [c.id]);
+        expect(ev).toHaveLength(1);
+        expect(ev[0]).toMatchObject({ actor_id: S4.edC, details: { reason: 'Wrong company entered', status: 'Email sent', owner_id: S4.mC1, owner_team_id: S4.teamC } });
+        expect(JSON.stringify(ev)).not.toContain(c.phone);
+
+        // Q-5: the number is free; restoring is refused while it is in use, then allowed.
+        const again = await call(S4.mC2, 'POST', '/api/contacts', newContact({ phone: c.phone }));
+        expect(again.statusCode).toBe(201);
+        expect((await call(S4.edC, 'POST', `/api/contacts/${c.id}/restore`)).statusCode).toBe(403);
+        expect((await call(S4.edC, 'GET', '/api/contacts/deleted')).statusCode).toBe(403);
+        const listed = (await call(ID.admin, 'GET', '/api/contacts/deleted')).json().items as { id: string; deleteReason: string; deletedBy: { id: string } }[];
+        expect(listed.find((x) => x.id === c.id)).toMatchObject({ deleteReason: 'Wrong company entered', deletedBy: { id: S4.edC } });
+        expect(await errCode(call(ID.admin, 'POST', `/api/contacts/${c.id}/restore`))).toEqual([409, 'restore_conflict']);
+        const dup = again.json() as { id: string };
+        expect((await call(ID.admin, 'POST', `/api/contacts/${dup.id}/delete`, { version: await versionOf(dup.id), reason: 'Entered twice' })).statusCode).toBe(200);
+        const restored = await call(ID.admin, 'POST', `/api/contacts/${c.id}/restore`);
+        expect(restored.statusCode).toBe(200);
+        expect(restored.json()).toMatchObject({ id: c.id, status: 'Email sent', ownerId: S4.mC1 });
+        expect((await call(S4.mC1, 'GET', `/api/contacts/${c.id}/history`)).json().items).toHaveLength(history);
+        expect(await audits(`action = 'contact.restored' AND entity_id = $1 AND actor_id = $2`, [c.id, ID.admin])).toHaveLength(1);
+      });
+
+      it('nothing in the application can hard-delete a contact', async () => {
+        const c = await create(S4.edC, S4.mC1);
+        expect((await call(ID.admin, 'DELETE', `/api/contacts/${c.id}`)).statusCode).toBe(404); // no such route
+        expect((await raw(ID.admin, '/e2e-authz/raw-hard-delete', { contactId: c.id })).json()).toEqual({ sqlstate: '42501' });
+      });
+    });
+
+    describe('feature 3: bulk transfers and handover', () => {
+      const preview = (who: string, body: Record<string, unknown>) => call(who, 'POST', '/api/contacts/transfers/preview', body);
+      const commit = (who: string, body: Record<string, unknown>) => call(who, 'POST', '/api/contacts/transfers', body);
+
+      it('an ED previews and moves selected contacts within the team; status and follow-up kept; history and one audit event', async () => {
+        const a = await create(S4.edC, S4.mC1, { followUpDate: '2027-01-15' });
+        const b = await create(S4.edC, S4.mC1);
+        expect((await patchContact(S4.mC1, b.id, { status: 'Call postponed' })).statusCode).toBe(200);
+        const body = { kind: 'selected', contactIds: [a.id, b.id], toOwnerId: S4.mC2 };
+        const p = await preview(S4.edC, body);
+        expect(p.statusCode, p.body).toBe(200);
+        expect(p.json()).toMatchObject({ count: 2, crossTeam: false, reasonRequired: false, to: { id: S4.mC2, teamId: S4.teamC } });
+        expect(await ownerOf(a.id)).toBe(S4.mC1); // the preview changed nothing
+        const done = await commit(S4.edC, { ...body, token: p.json().token });
+        expect(done.statusCode, done.body).toBe(200);
+        expect(done.json()).toMatchObject({ count: 2, toOwnerId: S4.mC2, fromDeactivated: false });
+        expect([await ownerOf(a.id), await ownerOf(b.id)]).toEqual([S4.mC2, S4.mC2]);
+        const kept = await q<{ status: string; f: string | null }>(`SELECT status::text AS status, follow_up_date::text AS f FROM public.contacts WHERE id = ANY($1::uuid[]) ORDER BY follow_up_date NULLS LAST`, [[a.id, b.id]]);
+        expect(kept).toEqual([{ status: 'Not contacted', f: '2027-01-15' }, { status: 'Call postponed', f: null }]);
+        const notes = await q<{ note: string }>(`SELECT note FROM public.status_history WHERE contact_id = $1 AND note LIKE 'Reassigned%'`, [a.id]);
+        expect(notes).toHaveLength(1);
+        const ev = await audits(`action = 'contacts.transferred' AND entity_id = $1`, [done.json().transferId]);
+        expect(ev).toHaveLength(1);
+        expect(ev[0]).toMatchObject({ actor_id: S4.edC, details: { count: 2, to_owner_id: S4.mC2, to_team_id: S4.teamC, from_teams: { [S4.teamC]: 2 }, reason: null, cross_team: false } });
+        expect((ev[0]!.details!.contact_ids as string[]).sort()).toEqual([a.id, b.id].sort());
+      });
+
+      it('every selection is validated: members refused, other teams refused, the whole request refused', async () => {
+        const mine = await create(S4.edC, S4.mC1);
+        const theirs = await create(S4.edD, S4.mD1);
+        expect((await preview(S4.mC1, { kind: 'selected', contactIds: [mine.id], toOwnerId: S4.mC2 })).statusCode).toBe(403);
+        expect(await errCode(preview(S4.edC, { kind: 'selected', contactIds: [mine.id], toOwnerId: S4.mD1 }))).toEqual([422, 'invalid_owner']);
+        expect(await errCode(preview(S4.edC, { kind: 'selected', contactIds: [mine.id, theirs.id], toOwnerId: S4.mC2 }))).toEqual([404, 'contacts_not_found']);
+        expect(await errCode(preview(S4.edC, { kind: 'selected', contactIds: [mine.id], toOwnerId: S4.mC1 }))).toEqual([422, 'already_owner']);
+        expect((await preview(S4.edC, { kind: 'handover', fromOwnerId: S4.mC1, toOwnerId: S4.mC2 })).statusCode).toBe(403);
+        // A forged token, or one for different contacts, moves nothing.
+        expect(await errCode(commit(S4.edC, { kind: 'selected', contactIds: [mine.id], toOwnerId: S4.mC2, token: '0'.repeat(64) }))).toEqual([409, 'transfer_stale']);
+        expect(await ownerOf(mine.id)).toBe(S4.mC1);
+      });
+
+      it('Q-14b: if any contact changed after the preview, nothing is transferred', async () => {
+        const a = await create(S4.edC, S4.mC1);
+        const b = await create(S4.edC, S4.mC1);
+        const body = { kind: 'selected', contactIds: [a.id, b.id], toOwnerId: S4.mC3 };
+        const p = (await preview(S4.edC, body)).json();
+        expect((await patchContact(S4.mC1, b.id, { notes: 'changed meanwhile' })).statusCode).toBe(200);
+        expect(await errCode(commit(S4.edC, { ...body, token: p.token }))).toEqual([409, 'transfer_stale']);
+        expect([await ownerOf(a.id), await ownerOf(b.id)]).toEqual([S4.mC1, S4.mC1]);
+      });
+
+      it('an admin moves contacts across teams only with a reason (Q-13); team snapshot recorded (Q-49)', async () => {
+        const a = await create(S4.edC, S4.mC1);
+        const body = { kind: 'selected', contactIds: [a.id], toOwnerId: S4.mD1 };
+        expect((await preview(S4.edC, body)).statusCode).toBe(422);
+        const p = (await preview(ID.admin, body)).json();
+        expect(p).toMatchObject({ crossTeam: true, reasonRequired: true });
+        expect(await errCode(commit(ID.admin, { ...body, token: p.token }))).toEqual([422, 'reason_required']);
+        expect(await ownerOf(a.id)).toBe(S4.mC1);
+        const done = await commit(ID.admin, { ...body, token: p.token, reason: 'Company moved to team D' });
+        expect(done.statusCode).toBe(200);
+        expect(await ownerOf(a.id)).toBe(S4.mD1);
+        expect((await audits(`entity_id = $1`, [done.json().transferId]))[0]).toMatchObject({
+          action: 'contacts.transferred', actor_id: ID.admin,
+          details: { reason: 'Company moved to team D', cross_team: true, to_team_id: S4.teamD, from_teams: { [S4.teamC]: 1 } },
+        });
+      });
+
+      it('handover (admin): all of a person\'s contacts and deactivation in one step (Q-15); refused as a whole when deactivation is not allowed', async () => {
+        await create(S4.edC, S4.mC3);
+        await create(S4.edC, S4.mC3);
+        const owned = async (u: string) => Number((await q<{ n: string }>('SELECT count(*) AS n FROM public.contacts WHERE owner_id = $1 AND deleted_at IS NULL', [u]))[0]!.n);
+        const before3 = await owned(S4.mC3);
+        const before2 = await owned(S4.mC2);
+        // An ED who leads a team cannot be deactivated (C4): the handover rolls back with it.
+        await create(ID.admin, S4.edD);
+        const edBody = { kind: 'handover', fromOwnerId: S4.edD, toOwnerId: S4.mD1 };
+        const edPrev = (await preview(ID.admin, edBody)).json();
+        expect(await errCode(commit(ID.admin, { ...edBody, token: edPrev.token, reason: 'Leaving', deactivateFrom: true }))).toEqual([409, 'ed_locked']);
+        expect(await owned(S4.edD)).toBe(edPrev.count);
+
+        const body = { kind: 'handover', fromOwnerId: S4.mC3, toOwnerId: S4.mC2 };
+        const p = (await preview(ID.admin, body)).json();
+        expect(p).toMatchObject({ kind: 'handover', count: before3, reasonRequired: true, from: { id: S4.mC3 } });
+        const done = await commit(ID.admin, { ...body, token: p.token, reason: 'Left FORESE', deactivateFrom: true });
+        expect(done.statusCode, done.body).toBe(200);
+        expect(done.json()).toMatchObject({ count: before3, fromDeactivated: true });
+        expect([await owned(S4.mC3), await owned(S4.mC2)]).toEqual([0, before2 + before3]);
+        expect((await q<{ a: boolean }>('SELECT is_active AS a FROM public.users WHERE id = $1', [S4.mC3]))[0]!.a).toBe(false);
+        expect((await audits(`entity_id = $1`, [done.json().transferId]))[0]).toMatchObject({
+          action: 'contacts.handed_over', actor_id: ID.admin, details: { from_owner_id: S4.mC3, from_owner_deactivated: true, count: before3 },
+        });
+        expect(await errCode(preview(ID.admin, body))).toEqual([422, 'nothing_to_transfer']);
+      });
+    });
+
+    describe('feature 4: CSV export', () => {
+      const exp = (who: string, body: Record<string, unknown>) => call(who, 'POST', '/api/contacts/export', body);
+
+      it('members cannot export; an ED exports only their own team', async () => {
+        expect((await exp(S4.mC1, { scope: 'team' })).statusCode).toBe(403);
+        expect(await errCode(exp(S4.edC, { scope: 'all' }))).toEqual([403, 'export_scope']);
+        expect(await errCode(exp(S4.edC, { scope: 'team', teamId: S4.teamD }))).toEqual([403, 'export_scope']);
+      });
+
+      it('an ED export: own team only, no owner emails, formulas neutralised, deleted contacts left out, audited with the count', async () => {
+        const evil = await create(S4.edC, S4.mC1, { company: '=HYPERLINK("http://evil.example","x")', notes: 'line one\nline, "two"' });
+        const gone = await create(S4.edC, S4.mC1, { company: 'D:deleted co' });
+        expect((await call(S4.edC, 'POST', `/api/contacts/${gone.id}/delete`, { version: gone.version, reason: 'Not needed' })).statusCode).toBe(200);
+        const res = await exp(S4.edC, { scope: 'team' });
+        expect(res.statusCode, res.body).toBe(200);
+        const { csv, rowCount, fileName } = res.json() as { csv: string; rowCount: number; fileName: string };
+        expect(fileName).toMatch(/^hrdb-contacts-d-s4-team-c-\d{4}-\d{2}-\d{2}\.csv$/);
+        expect(csv.startsWith('﻿Company,HR name,Phone,Email,Status')).toBe(true);
+        expect(csv.split('\r\n')[0]).not.toMatch(/Owner email|Team/);
+        expect(csv).toContain(`"'=HYPERLINK(""http://evil.example"",""x"")"`);
+        expect(csv).toContain('"line one\nline, ""two"""');
+        expect(csv).toContain(evil.phone);
+        expect(csv).not.toContain('D:deleted co');
+        const visible = Number((await q<{ n: string }>(
+          `SELECT count(*) AS n FROM public.contacts c JOIN public.users u ON u.id = c.owner_id WHERE u.team_id = $1 AND c.deleted_at IS NULL`, [S4.teamC]))[0]!.n);
+        expect(rowCount).toBe(visible);
+        const ev = await audits(`action = 'contacts.exported' AND actor_id = $1`, [S4.edC]);
+        expect(ev.at(-1)).toMatchObject({ details: { scope: 'team', team_id: S4.teamC, row_count: visible, owner_emails_included: false } });
+        expect(JSON.stringify(ev)).not.toContain(evil.phone);
+      });
+
+      it('an admin exports all contacts or one team, with owner email and team', async () => {
+        const all = (await exp(ID.admin, { scope: 'all' })).json() as { csv: string; rowCount: number };
+        expect(all.csv.split('\r\n')[0]).toContain('Owner email,Team');
+        expect(all.rowCount).toBe(Number((await q<{ n: string }>('SELECT count(*) AS n FROM public.contacts WHERE deleted_at IS NULL'))[0]!.n));
+        const one = (await exp(ID.admin, { scope: 'team', teamId: S4.teamD })).json() as { csv: string };
+        expect(one.csv).toContain('d-m-d1@svce.ac.in');
+        expect(one.csv).not.toContain('d-m-c1@svce.ac.in');
+        expect(await errCode(exp(ID.admin, { scope: 'team' }))).toEqual([422, 'team_required']);
+      });
+    });
+
+    describe('feature 5: CSV import', () => {
+      const prev = (who: string, body: Record<string, unknown>) => call(who, 'POST', '/api/contacts/import/preview', body);
+      const commitImport = (who: string, body: Record<string, unknown>) => call(who, 'POST', '/api/contacts/import', body);
+      const count = async () => Number((await q<{ n: string }>('SELECT count(*) AS n FROM public.contacts'))[0]!.n);
+      const uploads = async () => Number((await q<{ n: string }>('SELECT count(*) AS n FROM public.uploads'))[0]!.n);
+
+      it('the template is downloadable', async () => {
+        const res = await call(S4.mC1, 'GET', '/api/contacts/import/template');
+        expect(res.json().csv).toBe('﻿hr_name,phone,email,company,interview_mode,hr_count,transport,internship,address\r\n');
+      });
+
+      it('preview: row outcomes without saving anything; "Already in HRDB" says nothing about the other contact', async () => {
+        const other = await create(S4.edD, S4.mD1); // team D: invisible to the member
+        const p1 = fresh(); const p2 = fresh();
+        const csv = ['HR Name,Mobile,Mail,Company,Mode', `D:imp one,+91 ${p1},imp1@example.com,D:co,online`,
+          'D:bad,12345,,D:co,', `D:dup,0${p1},,D:co,`, `D:theirs,${other.phone},,D:co,`, `D:two,${p2},,D:co,Offline`].join('\r\n');
+        const [c0, u0] = [await count(), await uploads()];
+        const res = await prev(S4.mC1, { csv, fileName: 'contacts.csv' });
+        expect(res.statusCode, res.body).toBe(200);
+        const body = res.json();
+        expect(body.totals).toEqual({ rows: 5, new: 2, invalid: 1, duplicateInFile: 1, alreadyInHrdb: 1 });
+        expect(body.rows.map((r: { row: number; status: string }) => [r.row, r.status])).toEqual([
+          [2, 'new'], [3, 'invalid'], [4, 'duplicate_in_file'], [5, 'already_in_hrdb'], [6, 'new'],
+        ]);
+        expect(body.columns.mapped.map((m: { column: string }) => m.column)).toEqual(['hr_name', 'phone', 'email', 'company', 'interview_mode']);
+        expect(JSON.stringify(body)).not.toMatch(new RegExp(`${S4.mD1}|${other.id}|D:s4 team D|d-m-d1|12345`));
+        expect([await count(), await uploads()]).toEqual([c0, u0]);
+      });
+
+      it('commit: imports the valid new rows in one go, records the upload and audit; a retry with the same key imports nothing again', async () => {
+        const p1 = fresh(); const p2 = fresh();
+        const csv = `hr_name,phone,company\nD:imp a,${p1},D:co\nD:imp b,${p2},D:co\nD:imp bad,1,D:co\n`;
+        const pv = (await prev(S4.mC1, { csv, fileName: 'mine.csv' })).json();
+        const key = '0b5e0f52-6a4c-4e0e-9a3f-000000000001';
+        const c0 = await count();
+        const first = await commitImport(S4.mC1, { csv, fileName: 'mine.csv', token: pv.token, importKey: key });
+        expect(first.statusCode, first.body).toBe(200);
+        expect(first.json()).toMatchObject({ replayed: false, rowsTotal: 3, rowsAdded: 2, rowsSkipped: 1 });
+        expect(await count()).toBe(c0 + 2);
+        const owners = await q<{ o: string; by: string }>(`SELECT owner_id::text AS o, created_by::text AS by FROM public.contacts WHERE phone = ANY($1::text[])`, [[p1, p2]]);
+        expect(owners).toEqual([{ o: S4.mC1, by: S4.mC1 }, { o: S4.mC1, by: S4.mC1 }]);
+        const up = await q<{ k: string; f: string; by: string }>('SELECT import_key::text AS k, for_member_id::text AS f, uploaded_by::text AS by FROM public.uploads WHERE id = $1', [first.json().uploadId]);
+        expect(up).toEqual([{ k: key, f: S4.mC1, by: S4.mC1 }]);
+        expect((await audits(`action = 'contacts.imported' AND entity_id = $1`, [first.json().uploadId]))[0]).toMatchObject({
+          actor_id: S4.mC1, details: { rows_total: 3, rows_added: 2, invalid: 1, for_member_id: S4.mC1 },
+        });
+        const retry = await commitImport(S4.mC1, { csv, fileName: 'mine.csv', token: pv.token, importKey: key });
+        expect(retry.json()).toMatchObject({ replayed: true, uploadId: first.json().uploadId, rowsAdded: 2 });
+        expect(await count()).toBe(c0 + 2);
+        // A new preview of the same file: everything is now already in HRDB.
+        const pv2 = (await prev(S4.mC1, { csv, fileName: 'mine.csv' })).json();
+        expect(pv2.totals).toMatchObject({ new: 0, alreadyInHrdb: 2, invalid: 1 });
+      });
+
+      it('a changed file, another recipient, or a bad file is refused, and nothing is imported', async () => {
+        const csv = `hr_name,phone,company\nD:x,${fresh()},D:co\n`;
+        const pv = (await prev(S4.mC1, { csv, fileName: 'x.csv' })).json();
+        const c0 = await count();
+        const changed = `hr_name,phone,company\nD:x,${fresh()},D:co\n`;
+        expect(await errCode(commitImport(S4.mC1, { csv: changed, fileName: 'x.csv', token: pv.token, importKey: '0b5e0f52-6a4c-4e0e-9a3f-000000000002' }))).toEqual([409, 'import_changed']);
+        expect(await errCode(prev(S4.mC1, { csv, fileName: 'x.csv', forMemberId: S4.mC2 }))).toEqual([403, 'recipient_not_allowed']);
+        expect(await errCode(prev(S4.edC, { csv, fileName: 'x.csv', forMemberId: S4.mD1 }))).toEqual([422, 'invalid_recipient']);
+        expect(await errCode(prev(S4.edC, { csv, fileName: 'x.csv' }))).toEqual([422, 'recipient_required']);
+        expect(await errCode(prev(S4.mC1, { csv: 'hr_name,phone\nx,1', fileName: 'x.csv' }))).toEqual([422, 'missing_columns']);
+        const big = `hr_name,phone,company\n${'D:x,9000000000,D:co\n'.repeat(5001)}`;
+        expect(await errCode(prev(S4.mC1, { csv: big, fileName: 'big.csv' }))).toEqual([422, 'too_many_rows']);
+        expect(await count()).toBe(c0);
+      });
+
+      it('an ED imports for a member of their team', async () => {
+        const csv = `hr_name,phone,company\nD:ed import,${fresh()},D:co\n`;
+        const pv = (await prev(S4.edC, { csv, fileName: 'team.csv', forMemberId: S4.mC2 })).json();
+        const res = await commitImport(S4.edC, { csv, fileName: 'team.csv', forMemberId: S4.mC2, token: pv.token, importKey: '0b5e0f52-6a4c-4e0e-9a3f-000000000003' });
+        expect(res.json()).toMatchObject({ replayed: false, rowsAdded: 1 });
+        const up = (await call(S4.edC, 'GET', `/api/uploads/${res.json().uploadId}`)).json();
+        expect(up).toMatchObject({ forMemberId: S4.mC2, uploadedBy: S4.edC, rowsAdded: 1 });
+        // The member sees the record too; the ED is a role label to them (C10).
+        expect((await call(S4.mC2, 'GET', `/api/uploads/${res.json().uploadId}`)).json()).toMatchObject({ forMemberId: S4.mC2, uploadedBy: null, rowsAdded: 1 });
+      });
+    });
+  });
+
+  describe('Stage 6: concurrency and ownership guards (0010)', () => {
+    const S6 = {
+      teamE: id('61'), edE: id('60'), h1: id('62'), h2: id('63'), h3: id('64'), h4: id('65'), h5: id('66'), h6: id('67'),
+      hOff: id('68'), r1: id('69'), r2: id('70'),
+    };
+    let n = 5_500_000_000; // Stage 4 uses 66..., the dashboard 77..., Stage 3 88...
+    const fresh = () => String(n++);
+    const create = async (who: string, ownerId: string, extra: Record<string, unknown> = {}) => {
+      const res = await call(who, 'POST', '/api/contacts', newContact({ phone: fresh(), ownerId, ...extra }));
+      expect(res.statusCode, res.body).toBe(201);
+      return res.json() as { id: string; phone: string; version: number };
+    };
+    const softDelete = async (cid: string) => {
+      const res = await call(ID.admin, 'POST', `/api/contacts/${cid}/delete`, { version: await versionOf(cid), reason: 'Stage 6 test deletion' });
+      expect(res.statusCode, res.body).toBe(200);
+    };
+    /** As postgres: every contact the person owns, deleted ones included. */
+    const ownedAll = async (u: string) => Number((await q<{ n: string }>('SELECT count(*) AS n FROM public.contacts WHERE owner_id = $1', [u]))[0]!.n);
+    const row = async (cid: string) => (await q<{ o: string; deleted: boolean; status: string }>(
+      'SELECT owner_id::text AS o, deleted_at IS NOT NULL AS deleted, status::text AS status FROM public.contacts WHERE id = $1', [cid]))[0]!;
+    const isActive = async (u: string) => (await q<{ a: boolean }>('SELECT is_active AS a FROM public.users WHERE id = $1', [u]))[0]!.a;
+    const errCode = async (p: PromiseLike<{ statusCode: number; json: () => { error?: { code?: string } } }>) => {
+      const r = await p; return [r.statusCode, r.json().error?.code] as [number, string | undefined];
+    };
+    /** Waits until `count` hrdb_app sessions are waiting on a lock (they really run in parallel). */
+    const lockWaiters = async (count: number) => {
+      for (let i = 0; i < 100; i++) {
+        const w = Number((await q<{ n: string }>(
+          `SELECT count(*) AS n FROM pg_stat_activity WHERE usename = 'hrdb_app' AND wait_event_type = 'Lock' AND datname = current_database()`))[0]!.n);
+        if (w >= count) return w;
+        await new Promise((r) => setTimeout(r, 100));
+      }
+      throw new Error(`expected ${count} sessions waiting on a lock`);
+    };
+    /** Holds a row lock on users(id) in a separate postgres session until release(). */
+    const holdUserRow = async (userId: string) => {
+      const holder = new pg.Client({ connectionString: ADMIN_URL });
+      await holder.connect();
+      await holder.query('BEGIN');
+      await holder.query('SELECT 1 FROM public.users WHERE id = $1 FOR UPDATE', [userId]);
+      return async () => { await holder.query('ROLLBACK'); await holder.end(); };
+    };
+
+    beforeAll(async () => {
+      const marker = await q<{ m10: boolean }>(
+        `SELECT coalesce(obj_description(to_regprocedure('public.contacts_handover_deleted(uuid, uuid)'), 'pg_proc'), '') LIKE 'HRDB migration 0010:%' AS m10`);
+      if (!marker[0]!.m10) throw new Error('the throwaway database needs the proposed migration 0010 applied');
+      await q(`INSERT INTO public.users (id, name, email, role, team_id, is_active) VALUES ($1, 'D:ed_e', 'd-ed-e@svce.ac.in', 'ed', NULL, true)`, [S6.edE]);
+      await q(`INSERT INTO public.teams (id, name, ed_id) VALUES ($1, 'D:s6 team E', $2)`, [S6.teamE, S6.edE]);
+      await q(`UPDATE public.users SET team_id = $1 WHERE id = $2`, [S6.teamE, S6.edE]);
+      await q(`INSERT INTO public.users (id, name, email, role, team_id, is_active) VALUES
+        ($1, 'D:h1', 'd-h1@svce.ac.in', 'member', $12, true), ($2, 'D:h2', 'd-h2@svce.ac.in', 'member', $12, true),
+        ($3, 'D:h3', 'd-h3@svce.ac.in', 'member', $12, true), ($4, 'D:h4', 'd-h4@svce.ac.in', 'member', $12, true),
+        ($5, 'D:h5', 'd-h5@svce.ac.in', 'member', $12, true), ($6, 'D:h6', 'd-h6@svce.ac.in', 'member', $12, true),
+        ($7, 'D:h_off', 'd-h-off@svce.ac.in', 'member', $12, false), ($8, 'D:r1', 'd-r1@svce.ac.in', 'member', $12, true),
+        ($9, 'D:r2', 'd-r2@svce.ac.in', 'member', $12, true), ($10, 'D:h7', 'd-h7@svce.ac.in', 'member', $12, true),
+        ($11, 'D:h8', 'd-h8@svce.ac.in', 'member', $12, true)`,
+        [S6.h1, S6.h2, S6.h3, S6.h4, S6.h5, S6.h6, S6.hOff, S6.r1, S6.r2, id('71'), id('72'), S6.teamE]);
+      await signIn(S6.edE, 'd-ed-e@svce.ac.in');
+      await signIn(S6.h1, 'd-h1@svce.ac.in');
+    });
+
+    describe('handover (F-07)', () => {
+      const preview = (from: string, to: string) => call(ID.admin, 'POST', '/api/contacts/transfers/preview', { kind: 'handover', fromOwnerId: from, toOwnerId: to });
+      const commit = (from: string, to: string, token: string, deactivateFrom: boolean) =>
+        call(ID.admin, 'POST', '/api/contacts/transfers', { kind: 'handover', fromOwnerId: from, toOwnerId: to, token, reason: 'Left FORESE', deactivateFrom });
+
+      it('active, Blacklisted and deleted contacts all move; deleted ones stay deleted; a later restore goes to the new owner; audited', async () => {
+        const a = await create(ID.admin, S6.h1);
+        const b = await create(ID.admin, S6.h1, { status: 'Blacklisted' });
+        const d = await create(ID.admin, S6.h1);
+        await softDelete(d.id);
+        const p = await preview(S6.h1, S6.h2);
+        expect(p.json()).toMatchObject({ count: 2 }); // deleted contacts are not listed (RLS) but still move
+        const done = await commit(S6.h1, S6.h2, p.json().token, true);
+        expect(done.statusCode, done.body).toBe(200);
+        expect(done.json()).toMatchObject({ count: 2, fromDeactivated: true });
+        expect(await ownedAll(S6.h1)).toBe(0);
+        expect(await isActive(S6.h1)).toBe(false);
+        expect([await row(a.id), await row(b.id), await row(d.id)]).toEqual([
+          { o: S6.h2, deleted: false, status: 'Not contacted' }, { o: S6.h2, deleted: false, status: 'Blacklisted' },
+          { o: S6.h2, deleted: true, status: 'Not contacted' },
+        ]);
+        expect(await q<{ note: string }>(`SELECT note FROM public.status_history WHERE contact_id = $1 AND note LIKE 'Reassigned%'`, [d.id])).toHaveLength(1);
+        const ev = await q<{ details: Record<string, unknown> }>(`SELECT details FROM public.audit_log WHERE action = 'contacts.handed_over' AND entity_id = $1`, [done.json().transferId]);
+        expect(ev).toHaveLength(1);
+        expect(ev[0]!.details).toMatchObject({ count: 2, deleted_contacts_moved: 1, from_owner_id: S6.h1, from_owner_deactivated: true });
+        expect(ev[0]!.details.contact_ids).toHaveLength(2);
+        const restored = await call(ID.admin, 'POST', `/api/contacts/${d.id}/restore`, {});
+        expect(restored.statusCode, restored.body).toBe(200);
+        expect(await row(d.id)).toMatchObject({ o: S6.h2, deleted: false });
+        expect((await call(S6.h1, 'GET', '/api/contacts')).statusCode).toBe(401); // 0006: the deactivated person is signed out
+      });
+
+      it('a handover without deactivation, then deactivating the person: they own nothing, deleted contacts included', async () => {
+        await create(ID.admin, S6.h3);
+        const d = await create(ID.admin, S6.h3);
+        await softDelete(d.id);
+        const p = await preview(S6.h3, S6.h2);
+        const done = await commit(S6.h3, S6.h2, p.json().token, false);
+        expect(done.json()).toMatchObject({ count: 1, fromDeactivated: false });
+        expect((await call(ID.admin, 'PATCH', `/api/users/${S6.h3}`, { isActive: false })).statusCode).toBe(200);
+        expect([await ownedAll(S6.h3), await isActive(S6.h3)]).toEqual([0, false]);
+        expect((await row(d.id)).o).toBe(S6.h2);
+      });
+
+      it('a failed handover changes nothing (deleted contacts and the person included); a handover to an inactive person is refused', async () => {
+        const a = await create(ID.admin, S6.h4);
+        const d = await create(ID.admin, S6.h4);
+        await softDelete(d.id);
+        const p = await preview(S6.h4, S6.h2);
+        const late = await create(ID.admin, S6.h4); // added after the preview
+        expect(await errCode(commit(S6.h4, S6.h2, p.json().token, true))).toEqual([409, 'transfer_stale']);
+        expect([(await row(a.id)).o, (await row(d.id)).o, (await row(late.id)).o, await isActive(S6.h4)]).toEqual([S6.h4, S6.h4, S6.h4, true]);
+        expect(await q(`SELECT 1 FROM public.audit_log WHERE action = 'contacts.handed_over' AND details->>'from_owner_id' = $1`, [S6.h4])).toHaveLength(0);
+        expect(await errCode(preview(S6.h4, S6.hOff))).toEqual([422, 'invalid_owner']);
+        // Direct SQL cannot give a contact to an inactive person either (0005's guard refuses first; 0010's trigger behind it).
+        expect((await call(ID.admin, 'POST', '/e2e-authz/raw-contact', { ownerId: S6.hOff, phone: fresh() })).statusCode).not.toBe(200);
+        expect(await ownedAll(S6.hOff)).toBe(0);
+      });
+
+      it('a contact given to the person while their handover runs: exactly one wins, and nobody deactivated keeps a contact', async () => {
+        await create(ID.admin, S6.h5);
+        const x = await create(ID.admin, S6.h6);
+        const p = await preview(S6.h5, S6.h2);
+        const release = await holdUserRow(S6.h5);
+        let handover: Promise<Awaited<ReturnType<typeof call>>>;
+        let reassign: Promise<Awaited<ReturnType<typeof call>>>;
+        let waited: unknown = null;
+        try {
+          handover = Promise.resolve(commit(S6.h5, S6.h2, p.json().token, true));
+          await lockWaiters(1);
+          reassign = Promise.resolve(call(S6.edE, 'POST', `/api/contacts/${x.id}/reassign`, { ownerId: S6.h5 }));
+          waited = await lockWaiters(2).catch((e: Error) => e.message);
+        } finally {
+          await release();
+        }
+        const [h, r] = await Promise.all([handover!, reassign!]);
+        expect(waited, `handover ${h.statusCode} ${h.body} / reassignment ${r.statusCode} ${r.body}`).toBe(2);
+        const outcome = [h.statusCode, h.json().error?.code ?? null, r.statusCode, r.json().error?.code ?? null];
+        expect([[200, null, 409, 'owner_inactive'], [409, 'transfer_stale', 200, null]]).toContainEqual(outcome);
+        if (h.statusCode === 200) {
+          expect([await isActive(S6.h5), await ownedAll(S6.h5), (await row(x.id)).o]).toEqual([false, 0, S6.h6]);
+        } else {
+          expect([await isActive(S6.h5), (await row(x.id)).o]).toEqual([true, S6.h5]);
+        }
+      });
+
+      it('current behaviour, NOT a guarantee (Q-15 is not enforced for a plain deactivation; Stage 6 remaining risk): PATCH isActive=false still leaves contacts with the person', async () => {
+        const h7 = id('71');
+        await create(ID.admin, h7);
+        expect((await call(ID.admin, 'PATCH', `/api/users/${h7}`, { isActive: false })).statusCode).toBe(200);
+        expect(await ownedAll(h7)).toBe(1);
+        // They can still be handed over afterwards.
+        const p = await preview(h7, S6.h2);
+        expect((await commit(h7, S6.h2, p.json().token, false)).statusCode).toBe(200);
+        expect(await ownedAll(h7)).toBe(0);
+      });
+    });
+
+    describe('import idempotency (F-08: import key reuse)', () => {
+      const prev = (body: Record<string, unknown>) => call(S6.edE, 'POST', '/api/contacts/import/preview', body);
+      const commitImport = (body: Record<string, unknown>) => call(S6.edE, 'POST', '/api/contacts/import', body);
+      const counts = async () => (await q<{ c: string; u: string; a: string }>(
+        `SELECT (SELECT count(*) FROM public.contacts) AS c, (SELECT count(*) FROM public.uploads) AS u,
+                (SELECT count(*) FROM public.audit_log WHERE action = 'contacts.imported') AS a`))[0]!;
+      const forMemberId = S6.h2;
+      const file = () => `hr_name,phone,company\nD:s6 a,${fresh()},D:co\nD:s6 b,${fresh()},D:co\n`;
+
+      it('same key and the identical file: the first result is replayed; the server records its own fingerprint', async () => {
+        const csv = file();
+        const pv = (await prev({ csv, fileName: 's6.csv', forMemberId })).json();
+        const key = '0b5e0f52-6a4c-4e0e-9a3f-000000000601';
+        const first = await commitImport({ csv, fileName: 's6.csv', forMemberId, token: pv.token, importKey: key });
+        expect(first.json()).toMatchObject({ replayed: false, rowsAdded: 2 });
+        const c1 = await counts();
+        const again = await commitImport({ csv, fileName: 's6.csv', forMemberId, token: pv.token, importKey: key });
+        expect(again.json()).toMatchObject({ replayed: true, uploadId: first.json().uploadId, rowsAdded: 2 });
+        expect(await counts()).toEqual(c1);
+        const fp = await q<{ f: string }>('SELECT import_fingerprint AS f FROM public.uploads WHERE id = $1', [first.json().uploadId]);
+        expect(fp[0]!.f).toBe(createHash('sha256').update('hrdb-import-v1\n').update(forMemberId).update('\n').update(csv, 'utf8').digest('hex'));
+      });
+
+      it('same key and a different file: 409 import_key_conflict, nothing imported, no upload or audit record', async () => {
+        const csv = file();
+        const pv = (await prev({ csv, fileName: 'one.csv', forMemberId })).json();
+        const key = '0b5e0f52-6a4c-4e0e-9a3f-000000000602';
+        expect((await commitImport({ csv, fileName: 'one.csv', forMemberId, token: pv.token, importKey: key })).json()).toMatchObject({ replayed: false });
+        const other = file();
+        const pv2 = (await prev({ csv: other, fileName: 'two.csv', forMemberId })).json();
+        const c1 = await counts();
+        expect(await errCode(commitImport({ csv: other, fileName: 'two.csv', forMemberId, token: pv2.token, importKey: key }))).toEqual([409, 'import_key_conflict']);
+        expect(await counts()).toEqual(c1);
+        // ... and a new key imports that file normally.
+        const ok = await commitImport({ csv: other, fileName: 'two.csv', forMemberId, token: pv2.token, importKey: '0b5e0f52-6a4c-4e0e-9a3f-000000000603' });
+        expect(ok.json()).toMatchObject({ replayed: false, rowsAdded: 2 });
+        // A client cannot supply the fingerprint.
+        expect((await commitImport({ csv, fileName: 'one.csv', forMemberId, token: pv.token, importKey: key, importFingerprint: 'ab'.repeat(32) })).statusCode).toBe(400);
+      });
+
+      it('two identical requests at the same moment: exactly one import is committed, the other is its replay', async () => {
+        const csv = file();
+        const pv = (await prev({ csv, fileName: 'twice.csv', forMemberId })).json();
+        const body = { csv, fileName: 'twice.csv', forMemberId, token: pv.token, importKey: '0b5e0f52-6a4c-4e0e-9a3f-000000000604' };
+        const c0 = await counts();
+        const [r1, r2] = await Promise.all([commitImport(body), commitImport(body)]);
+        expect([r1.statusCode, r2.statusCode]).toEqual([200, 200]);
+        expect([r1.json().replayed, r2.json().replayed].sort()).toEqual([false, true]);
+        expect(r1.json().uploadId).toBe(r2.json().uploadId);
+        expect(await counts()).toEqual({ c: String(Number(c0.c) + 2), u: String(Number(c0.u) + 1), a: String(Number(c0.a) + 1) });
+      });
+
+      it('a failed commit leaves nothing behind, and its key can then be used for that file', async () => {
+        const csv = file();
+        const pv = (await prev({ csv, fileName: 'f.csv', forMemberId })).json();
+        const key = '0b5e0f52-6a4c-4e0e-9a3f-000000000605';
+        const c0 = await counts();
+        expect(await errCode(commitImport({ csv, fileName: 'f.csv', forMemberId, token: '0'.repeat(64), importKey: key }))).toEqual([409, 'import_changed']);
+        expect(await counts()).toEqual(c0);
+        expect((await commitImport({ csv, fileName: 'f.csv', forMemberId, token: pv.token, importKey: key })).json()).toMatchObject({ replayed: false, rowsAdded: 2 });
+      });
+    });
+
+    describe('admin replacement (F-04)', () => {
+      const activeAdmins = async () =>
+        (await q<{ id: string }>(`SELECT id::text AS id FROM public.users WHERE role = 'admin' AND is_active ORDER BY id`)).map((r) => r.id);
+
+      it('two admins replacing each other at the same moment: exactly one succeeds, the other is refused; two active admins remain', async () => {
+        const before = await activeAdmins();
+        expect(before).toHaveLength(2);
+        const [x, y] = [ID.admin, before.find((a) => a !== ID.admin)!];
+        const yEmail = (await q<{ e: string }>('SELECT email AS e FROM public.users WHERE id = $1', [y]))[0]!.e;
+        const ySession = await signIn(y, yEmail);
+        const xSession = sessions.get(ID.admin)!;
+        const replace = (s: Session, outgoingAdminId: string, replacementUserId: string) =>
+          Promise.resolve(call(s, 'POST', '/api/admin-replacements', { outgoingAdminId, replacementUserId }));
+        const release = await holdUserRow([x, y].sort()[0]!);
+        let p1: ReturnType<typeof replace>;
+        let p2: ReturnType<typeof replace>;
+        try {
+          p1 = replace(xSession, y, S6.r1);
+          p2 = replace(ySession, x, S6.r2);
+          await lockWaiters(2);
+        } finally {
+          await release();
+        }
+        const [r1, r2] = await Promise.all([p1!, p2!]);
+        try {
+          expect([r1.statusCode, r2.statusCode].sort()).toEqual([200, 403]);
+          const lost = r1.statusCode === 200 ? r2 : r1;
+          expect(lost.json().error.code).toBe('actor_not_active_admin');
+          const [winner, winnerSession, outgoing, replacement] = r1.statusCode === 200 ? [x, xSession, y, S6.r1] : [y, ySession, x, S6.r2];
+          expect(await activeAdmins()).toEqual([winner, replacement].sort());
+          expect((await q<{ role: string }>('SELECT role::text AS role FROM public.users WHERE id = $1', [replacement === S6.r1 ? S6.r2 : S6.r1]))[0]!.role).toBe('member');
+          // Repeating the successful request changes nothing.
+          const again = await call(winnerSession, 'POST', '/api/admin-replacements', { outgoingAdminId: outgoing, replacementUserId: replacement });
+          expect([again.statusCode, again.json().error?.code]).toEqual([409, 'not_an_active_admin']);
+          expect(await activeAdmins()).toEqual([winner, replacement].sort());
+          expect(Number((await q<{ n: string }>(`SELECT count(*) AS n FROM public.audit_log WHERE action = 'user.admin_replaced' AND entity_id = ANY($1::uuid[])`, [[S6.r1, S6.r2]]))[0]!.n)).toBe(1);
+        } finally {
+          // Put the two original admins back (one transaction, as postgres, attributed to this test) for the rest of the suite.
+          await q('BEGIN');
+          await q(`SELECT set_config('hrdb.system_actor', 'e2e-stage6-restore', true)`);
+          await q(`UPDATE public.users SET role = 'member', team_id = $2 WHERE id = ANY($1::uuid[]) AND role = 'admin'`, [[S6.r1, S6.r2], S6.teamE]);
+          await q(`UPDATE public.users SET role = 'admin', team_id = NULL, is_active = true WHERE id = ANY($1::uuid[])`, [[x, y]]);
+          await q('COMMIT');
+          await signIn(ID.admin, 'd-admin@svce.ac.in');
+        }
+        expect(await activeAdmins()).toEqual([x, y].sort());
+      });
+    });
+  });
+
+  // ---------------------------------------------------------------------------------------------
+  // Stage 7 (migration 0011): runs only with HRDB_E2E_LOGIN_URL (the sign-in role on the throwaway).
+  describe.skipIf(process.env.HRDB_E2E_LOGIN_URL === undefined)('Stage 7: verified identity and integrity (0011)', () => {
+    const S7 = { team: id('81'), ed: id('80'), m1: id('82'), m2: id('83'), m3: id('84'), rl: id('85') };
+    const errCode = async (p: PromiseLike<{ statusCode: number; json: () => { error?: { code?: string } } }>) => {
+      const r = await p; return [r.statusCode, r.json().error?.code] as [number, string | undefined];
+    };
+    const sessionIdOf = async (s: Session) =>
+      (await q<{ id: string }>('SELECT id::text AS id FROM hrdb_auth.sessions WHERE token_hash = $1', [hashSessionToken(s.token)]))[0]?.id;
+    const injectOn = (target: App, s: Session, method: Method, url: string, payload?: unknown) => target.inject({
+      method, url,
+      headers: { cookie: `hrdb_session=${s.token}`, origin: ORIGIN, 'x-csrf-token': s.csrf },
+      ...(payload === undefined ? {} : { payload: payload as object }),
+    });
+    /** A second backend instance on the same database (its own pool), as in a multi-instance deployment. */
+    let second: App;
+
+    beforeAll(async () => {
+      const m = await q<{ ok: boolean }>(`SELECT to_regprocedure('hrdb_auth.begin_request(bytea)') IS NOT NULL AS ok`);
+      if (!m[0]!.ok) throw new Error('HRDB_E2E_LOGIN_URL is set, so the throwaway database needs migration 0011 applied');
+      await q('BEGIN');
+      await q(`SELECT set_config('hrdb.system_actor', 'e2e-stage7-fixture', true)`);
+      await q(`INSERT INTO public.users (id, name, email, role, team_id, is_active) VALUES ($1, 'S7:ed', 's7-ed@svce.ac.in', 'ed', NULL, true)`, [S7.ed]);
+      await q(`INSERT INTO public.teams (id, name, ed_id) VALUES ($1, 'S7:team', $2)`, [S7.team, S7.ed]);
+      await q(`UPDATE public.users SET team_id = $1 WHERE id = $2`, [S7.team, S7.ed]);
+      await q(`INSERT INTO public.users (id, name, email, role, team_id, is_active) VALUES
+        ($1, 'S7:m1', 's7-m1@svce.ac.in', 'member', $5, true), ($2, 'S7:m2', 's7-m2@svce.ac.in', 'member', $5, true),
+        ($3, 'S7:m3', 's7-m3@svce.ac.in', 'member', $5, true), ($4, 'S7:rl', 's7-rl@svce.ac.in', 'member', $5, true)`,
+        [S7.m1, S7.m2, S7.m3, S7.rl, S7.team]);
+      await q('COMMIT');
+      for (const [u, e] of [[S7.ed, 's7-ed@svce.ac.in'], [S7.m1, 's7-m1@svce.ac.in'], [S7.m2, 's7-m2@svce.ac.in'], [S7.m3, 's7-m3@svce.ac.in'], [S7.rl, 's7-rl@svce.ac.in']] as const) {
+        await signIn(u, e);
+      }
+      second = await buildApp({
+        config: integrationConfig({ DATABASE_URL: APP_URL!, ...e2eLoginOverride(), DB_LOCK_TIMEOUT_MS: '800' }), googleVerifier: testVerifier(),
+      });
+    });
+    afterAll(async () => {
+      await second?.close();
+    });
+
+    describe('identity (F-03)', () => {
+      it('the hrdb_app login itself cannot act as an admin by setting app.user_id, nor mint a session', async () => {
+        const c = await app.db.connect();
+        try {
+          await c.query('BEGIN');
+          await c.query(`SELECT set_config('app.user_id', $1, true)`, [ID.admin]);
+          const r = await c.query<{ u: string | null; n: number }>(`SELECT public.current_app_user_id()::text AS u, (SELECT count(*)::int FROM public.users) AS n`);
+          expect(r.rows[0]).toEqual({ u: null, n: 0 });
+          await expect(c.query(`SELECT * FROM hrdb_auth.login_google('sub-x', 'd-admin@svce.ac.in', sha256('x'::bytea), '1 hour', '1 hour')`))
+            .rejects.toMatchObject({ code: '42501' });
+        } finally {
+          await c.query('ROLLBACK').catch(() => undefined);
+          c.release(true);
+        }
+      });
+
+      it('an API change is attributed to the caller AND the session that made it', async () => {
+        const res = await call(ID.admin, 'PATCH', `/api/users/${S7.m3}`, { name: 'S7:m3 renamed' });
+        expect(res.statusCode, res.body).toBe(200);
+        const row = (await q<{ actor: string; sid: string }>(
+          `SELECT actor_id::text AS actor, session_id::text AS sid FROM public.audit_log
+            WHERE action = 'user.updated' AND entity_id = $1 ORDER BY occurred_at DESC LIMIT 1`, [S7.m3]))[0]!;
+        expect(row).toEqual({ actor: ID.admin, sid: await sessionIdOf(sessions.get(ID.admin)!) });
+      });
+
+      it('concurrent requests of different users, on two backend instances: each sees only its own identity and data', async () => {
+        for (const u of [S7.m1, S7.m2, S7.m3]) expect((await call(u, 'POST', '/api/contacts', newContact())).statusCode).toBe(201);
+        const users = [S7.m1, S7.m2, S7.m3];
+        const results = await Promise.all(Array.from({ length: 30 }, (_, i) => {
+          const u = users[i % 3]!;
+          const target = i % 2 === 0 ? app : second;
+          return injectOn(target, sessions.get(u)!, 'GET', i % 4 === 0 ? '/auth/session' : '/api/contacts').then((r) => ({ u, r }));
+        }));
+        for (const { u, r } of results) {
+          expect(r.statusCode, r.body).toBe(200);
+          const body = r.json() as { user?: { id: string }; items?: { ownerId: string }[] };
+          if (body.user !== undefined) expect(body.user.id).toBe(u);
+          else {
+            expect(body.items!.length).toBeGreaterThan(0);
+            expect(new Set(body.items!.map((c) => c.ownerId))).toEqual(new Set([u]));
+          }
+        }
+      });
+
+      it('a session that ends is refused at once on every instance (401), nothing is written', async () => {
+        const s = await signIn(S7.m3, 's7-m3@svce.ac.in');
+        expect((await injectOn(second, s, 'GET', '/api/contacts')).statusCode).toBe(200);
+        await q(`UPDATE hrdb_auth.sessions SET revoked_at = now(), revoked_reason = 'admin' WHERE token_hash = $1`, [hashSessionToken(s.token)]);
+        const before = (await q<{ n: number }>('SELECT count(*)::int AS n FROM public.contacts'))[0]!.n;
+        expect((await injectOn(app, s, 'POST', '/api/contacts', newContact())).statusCode).toBe(401);
+        expect((await injectOn(second, s, 'GET', '/api/contacts')).statusCode).toBe(401);
+        expect((await q<{ n: number }>('SELECT count(*)::int AS n FROM public.contacts'))[0]!.n).toBe(before);
+        await signIn(S7.m3, 's7-m3@svce.ac.in');
+      });
+    });
+
+    describe('sign-in (Q-35)', () => {
+      it('a refused sign-in is recorded with the attempted email, by the sign-in role, never as a user', async () => {
+        const email = 's7-nobody@svce.ac.in';
+        const res = await app.inject({ method: 'POST', url: '/auth/google', headers: { origin: ORIGIN }, payload: { credential: signIdToken({ email, sub: 'sub-s7-nobody' }) } });
+        expect(res.statusCode).toBe(403);
+        const rows = await q<{ actor: string | null; sys: string; reason: string }>(
+          `SELECT actor_id::text AS actor, system_actor AS sys, details ->> 'reason' AS reason FROM public.audit_log
+            WHERE action = 'auth.login_denied' AND details ->> 'email' = $1`, [email]);
+        expect(rows).toEqual([{ actor: null, sys: 'auth:google-sign-in', reason: 'not_registered' }]);
+      });
+
+      it('without a sign-in connection, sign-in on 0011 fails closed (503 auth_not_configured) and mints nothing', async () => {
+        const bare = await buildApp({ config: integrationConfig({ DATABASE_URL: APP_URL! }), googleVerifier: testVerifier() });
+        try {
+          const before = (await q<{ n: number }>('SELECT count(*)::int AS n FROM hrdb_auth.sessions'))[0]!.n;
+          const res = await bare.inject({ method: 'POST', url: '/auth/google', headers: { origin: ORIGIN }, payload: { credential: signIdToken({ email: 's7-m1@svce.ac.in', sub: `sub-${S7.m1}` }) } });
+          expect([res.statusCode, res.json().error.code]).toEqual([503, 'auth_not_configured']);
+          expect((await q<{ n: number }>('SELECT count(*)::int AS n FROM hrdb_auth.sessions'))[0]!.n).toBe(before);
+        } finally {
+          await bare.close();
+        }
+      });
+    });
+
+    describe('lock timeout', () => {
+      it('a request blocked by a held row lock answers 503 database_busy with Retry-After, changes nothing; the retry succeeds', async () => {
+        const c = (await call(S7.m1, 'POST', '/api/contacts', newContact())).json() as { id: string; version: number; notes: string | null };
+        const holder = new pg.Client({ connectionString: ADMIN_URL });
+        await holder.connect();
+        try {
+          await holder.query('BEGIN');
+          await holder.query('SELECT 1 FROM public.contacts WHERE id = $1 FOR UPDATE', [c.id]);
+          const res = await injectOn(second, sessions.get(S7.m1)!, 'PATCH', `/api/contacts/${c.id}`, { version: c.version, notes: 'during the lock' });
+          expect(res.statusCode, res.body).toBe(503);
+          expect(res.headers['retry-after']).toBe('2');
+          expect(res.json()).toEqual({ error: { code: 'database_busy', message: 'The database is busy right now; nothing was changed. Try again in a moment.' } });
+          expect(res.body).not.toMatch(/lock|contacts|statement|canceling/i);
+        } finally {
+          await holder.query('ROLLBACK');
+          await holder.end();
+        }
+        const after = (await q<{ notes: string | null; version: number }>('SELECT notes, version FROM public.contacts WHERE id = $1', [c.id]))[0]!;
+        expect(after).toEqual({ notes: c.notes, version: c.version });
+        const retry = await injectOn(second, sessions.get(S7.m1)!, 'PATCH', `/api/contacts/${c.id}`, { version: c.version, notes: 'after the lock' });
+        expect(retry.statusCode, retry.body).toBe(200);
+        expect(retry.json().notes).toBe('after the lock');
+      });
+    });
+
+    describe('shared import rate limit (F-09)', () => {
+      it('30 attempts per 10 minutes per user, counted across both instances, failed attempts included; the 31st is 429', async () => {
+        const csv = (k: number) => `hr_name,company,phone\nS7 HR ${k},S7 Co,${5_800_000_000 + k}\n`;
+        const s = sessions.get(S7.rl)!;
+        const codes: number[] = [];
+        codes.push((await injectOn(app, s, 'POST', '/api/contacts/import/preview', { csv: 'not,a,valid,header\n', fileName: 'bad.csv' })).statusCode);
+        for (let k = 1; k < 30; k++) {
+          codes.push((await injectOn(k % 2 === 0 ? app : second, s, 'POST', '/api/contacts/import/preview', { csv: csv(k), fileName: 's7.csv' })).statusCode);
+        }
+        expect(codes[0]).toBe(422);
+        expect(codes.slice(1).every((c) => c === 200)).toBe(true);
+        const over = await injectOn(second, s, 'POST', '/api/contacts/import/preview', { csv: csv(99), fileName: 's7.csv' });
+        expect([over.statusCode, over.json().error.code, over.headers['retry-after']]).toEqual([429, 'rate_limited', '60']);
+        expect((await injectOn(app, s, 'POST', '/api/contacts/import/preview', { csv: csv(98), fileName: 's7.csv' })).statusCode).toBe(429);
+        expect((await q<{ n: number }>(`SELECT count(*)::int AS n FROM hrdb_auth.rate_limit_hits WHERE user_id = $1`, [S7.rl]))[0]!.n).toBe(30);
+        // Another user is not affected.
+        expect((await injectOn(second, sessions.get(S7.m2)!, 'POST', '/api/contacts/import/preview', { csv: csv(97), fileName: 's7.csv' })).statusCode).toBe(200);
+        // The window slides: once the attempts are older than 10 minutes the user may import again.
+        await q(`UPDATE hrdb_auth.rate_limit_hits SET hit_at = hit_at - interval '11 minutes' WHERE user_id = $1`, [S7.rl]);
+        expect((await injectOn(app, s, 'POST', '/api/contacts/import/preview', { csv: csv(96), fileName: 's7.csv' })).statusCode).toBe(200);
+      });
+    });
+
+    describe('ownership (restore, Q-51)', () => {
+      it('a contact whose owner was deactivated is not restored to them; an admin names a new owner, in one recorded step', async () => {
+        const c = (await call(S7.m2, 'POST', '/api/contacts', newContact())).json() as { id: string };
+        expect((await call(ID.admin, 'POST', `/api/contacts/${c.id}/delete`, { version: await versionOf(c.id), reason: 'Stage 7 test deletion' })).statusCode).toBe(200);
+        const off = await call(ID.admin, 'PATCH', `/api/users/${S7.m2}`, { isActive: false });
+        expect(off.statusCode, off.body).toBe(200);
+        expect(await errCode(call(ID.admin, 'POST', `/api/contacts/${c.id}/restore`, {}))).toEqual([409, 'restore_owner_inactive']);
+        expect(await errCode(call(ID.admin, 'POST', `/api/contacts/${c.id}/restore`, { ownerId: ID.admin }))).toEqual([422, 'invalid_owner']);
+        expect(await errCode(call(S7.ed, 'POST', `/api/contacts/${c.id}/restore`, { ownerId: S7.m1 }))).toEqual([403, 'forbidden']);
+        expect((await q<{ d: boolean }>('SELECT deleted_at IS NOT NULL AS d FROM public.contacts WHERE id = $1', [c.id]))[0]!.d).toBe(true);
+        const ok = await call(ID.admin, 'POST', `/api/contacts/${c.id}/restore`, { ownerId: S7.m1 });
+        expect(ok.statusCode, ok.body).toBe(200);
+        expect(ok.json().ownerId).toBe(S7.m1);
+        const audit = await q<{ actor: string; sid: string | null }>(
+          `SELECT actor_id::text AS actor, session_id::text AS sid FROM public.audit_log WHERE action = 'contact.restored' AND entity_id = $1`, [c.id]);
+        expect(audit).toEqual([{ actor: ID.admin, sid: await sessionIdOf(sessions.get(ID.admin)!) }]);
+        expect((await q<{ n: number }>(`SELECT count(*)::int AS n FROM public.status_history WHERE contact_id = $1 AND changed_by = $2 AND note LIKE 'Reassigned%'`, [c.id, ID.admin]))[0]!.n).toBe(1);
+      });
+
+      it('Q-51: a user who owns contacts cannot be made an admin by replacement (409), nothing changes', async () => {
+        const admins = async () => (await q<{ id: string }>(`SELECT id::text AS id FROM public.users WHERE role = 'admin' AND is_active ORDER BY id`)).map((r) => r.id);
+        const before = await admins();
+        // The other active admin: ID.admin2 was replaced earlier in this file (Q-18 race), so it is looked up.
+        const otherAdmin = before.find((a) => a !== ID.admin)!;
+        expect(before).toHaveLength(2);
+        const res = await call(ID.admin, 'POST', '/api/admin-replacements', { outgoingAdminId: otherAdmin, replacementUserId: S7.m1 });
+        expect([res.statusCode, res.json().error?.code]).toEqual([409, 'replacement_owns_contacts']);
+        expect(await admins()).toEqual(before);
+        expect((await q<{ role: string }>('SELECT role::text AS role FROM public.users WHERE id = $1', [S7.m1]))[0]!.role).toBe('member');
+      });
+    });
+
+    it('a NUL character in a contact field is 422 invalid_value, not a 500 (F-13)', async () => {
+      const res = await call(S7.m1, 'POST', '/api/contacts', newContact({ hrName: 'A\u0000B' }));
+      expect([res.statusCode, res.json().error.code]).toEqual([422, 'invalid_value']);
+    });
+  });
+
   describe('requests without a valid session or CSRF token', () => {
     const routes: [Method, string][] = [
       ['GET', '/api/contacts'], ['POST', '/api/contacts'], ['GET', '/api/users'], ['POST', '/api/users'], ['GET', '/api/teams'],
       ['POST', '/api/teams'], ['GET', '/api/hr-pitch'], ['POST', '/api/hr-pitch'], ['GET', '/api/uploads'], ['POST', '/api/uploads'],
+      ['GET', '/api/audit-log'], ['GET', '/api/contacts/deleted'], ['POST', '/api/contacts/export'], ['POST', '/api/contacts/transfers/preview'],
+      ['POST', '/api/contacts/transfers'], ['GET', '/api/contacts/import/template'], ['POST', '/api/contacts/import/preview'], ['POST', '/api/contacts/import'],
+      ['POST', `/api/contacts/${id('999')}/delete`], ['POST', `/api/contacts/${id('999')}/restore`],
     ];
     it.each(routes)('%s %s without a session is 401', async (method, url) => {
       const res = await app.inject({ method, url, headers: { origin: ORIGIN }, ...(method === 'POST' ? { payload: {} } : {}) });

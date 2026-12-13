@@ -21,21 +21,33 @@ export type Action =
   | 'user.read'
   | 'user.manage'
   | 'team.read'
-  | 'team.manage';
+  | 'team.manage'
+  // Stage 4 (migration 0009)
+  | 'contact.delete'    // R14: ED own team, admin
+  | 'contact.restore'   // Q-5: admin
+  | 'contact.transfer'  // selected contacts: ED within their team, admin across teams
+  | 'contact.handover'  // all of one person's contacts (Q-15): admin
+  | 'contact.export'    // R14: ED own team, admin all or one team; members never
+  | 'contact.import'    // member for themselves, ED for their team, admin for anyone
+  | 'audit.read';       // admin
 
 const ALLOWED: Readonly<Record<Role, ReadonlySet<Action>>> = {
   member: new Set<Action>([
     'contact.read', 'contact.create', 'contact.update', 'contact.history.read',
     'upload.read', 'pitch.read', 'user.read', 'team.read',
+    'contact.import',
   ]),
   ed: new Set<Action>([
     'contact.read', 'contact.create', 'contact.update', 'contact.reassign', 'contact.history.read',
     'upload.read', 'upload.create', 'pitch.read', 'pitch.write', 'user.read', 'team.read',
+    'contact.delete', 'contact.transfer', 'contact.export', 'contact.import',
   ]),
   admin: new Set<Action>([
     'contact.read', 'contact.create', 'contact.update', 'contact.reassign', 'contact.history.read',
     'upload.read', 'upload.create', 'pitch.read', 'pitch.write', 'user.read', 'user.manage',
     'team.read', 'team.manage',
+    'contact.delete', 'contact.restore', 'contact.transfer', 'contact.handover', 'contact.export',
+    'contact.import', 'audit.read',
   ]),
 };
 
@@ -70,6 +82,27 @@ export function assertEditableContactFields(actor: Actor, fields: readonly strin
   const refused = fields.filter((f) => !allowed.includes(f));
   if (refused.length > 0) {
     throw new ForbiddenError('field_not_editable', `Your role cannot change: ${refused.join(', ')}`);
+  }
+}
+
+// --- Admin-only statuses (decision Q-3, defect D-2) --------------------------------------------
+
+/** Statuses only an admin may set or clear. Migration 0008's trigger enforces the same rule. */
+export const ADMIN_ONLY_STATUSES = ['Blacklisted'] as const;
+
+const adminOnly = (status: string | null | undefined): boolean =>
+  status != null && (ADMIN_ONLY_STATUSES as readonly string[]).includes(status);
+
+/**
+ * Q-3: only an admin may create a contact as Blacklisted, change a status to Blacklisted, or change
+ * it from Blacklisted to anything else. `from` is the current status (null when creating); `to` is
+ * the requested one (undefined when the status is not being changed). Every other transition is
+ * left to the existing rules.
+ */
+export function assertStatusChangeAllowed(actor: Actor, from: string | null, to: string | undefined): void {
+  if (to === undefined || actor.role === 'admin') return;
+  if (from === null ? adminOnly(to) : adminOnly(from) !== adminOnly(to)) {
+    throw new ForbiddenError('blacklist_admin_only', 'Only an admin can set or clear Blacklisted');
   }
 }
 
@@ -117,6 +150,19 @@ export function assertContactOwner(actor: Actor, target: UserFacts | null, mode:
  * member or ED (the database accepts the same, plus an ED's own uploads, which the backend does
  * not offer).
  */
+/**
+ * Whose contacts an import creates (Stage 4): a member imports only for themselves; an ED and an
+ * admin follow the upload-recipient rule. Migration 0009's uploads policy enforces the same.
+ */
+export function assertImportRecipient(actor: Actor, target: UserFacts | null): void {
+  assertCan(actor, 'contact.import');
+  if (actor.role === 'member') {
+    if (target?.id !== actor.userId) throw new ForbiddenError('recipient_not_allowed', 'Members can import contacts only for themselves');
+    return;
+  }
+  assertUploadRecipient(actor, target);
+}
+
 export function assertUploadRecipient(actor: Actor, target: UserFacts | null): void {
   assertCan(actor, 'upload.create');
   if (target === null || !target.isActive) {

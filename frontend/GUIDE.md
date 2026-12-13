@@ -2,13 +2,12 @@
 
 ## Run it
 ```bash
-cd ~/Desktop/hrdb-frontend
+cd frontend
 npm install        # first time only
-npm run dev        # open http://localhost:5173
+npm run dev        # open http://localhost:5173 (start the backend first: it listens on 127.0.0.1:3000)
 npm run build      # check everything compiles
 ```
-Sign in with **Continue with Google**, then pick a demo account (Member / ED / Admin).
-The fake data resets every time you reload the page.
+Sign in with **Continue with Google** using an `@svce.ac.in` account that an Admin has added. There is no demo data: everything comes from the backend's database.
 
 ## Folder map
 ```
@@ -20,8 +19,7 @@ src/
   lib/types.ts          one type per database table            ← shared with backend
   lib/normalize.ts      clean phone/email for duplicate checks
   lib/csv.ts            read CSV/Excel, download CSV
-  mocks/data.ts         fake users, teams, contacts
-  api/                  ALL data access (mock now, Supabase later)
+  api/                  ALL data access: typed calls to the backend's /api and /auth routes (http.ts)
   context/AuthContext   who is logged in → useAuth(), useProfile()
   hooks/useAsync.ts     load data with loading/error states
   components/ui/        Button, Input, Select, Card, Modal, Toast, states
@@ -37,7 +35,7 @@ if (loading) return <Spinner />
 if (error) return <ErrorState message={error} onRetry={reload} />
 return data.map(...)
 ```
-`getPitch()` lives in `src/api/pitch.ts`. Today it returns fake data. When the backend is ready, only that function changes.
+`getPitch()` lives in `src/api/pitch.ts` and calls `GET /api/pitch` through `src/api/http.ts`.
 
 ## Screens
 | Role | Pages |
@@ -46,12 +44,10 @@ return data.map(...)
 | ED | Team dashboard (member chart, member table, activity), Team contacts (filter by member, bulk reassign/delete, export), My contacts, Upload for any team member, HR Pitch |
 | Admin | Overview (team chart, export), All contacts (filter by team/member, cross-team reassign), Users, Teams, Handover, Edit HR Pitch, Upload |
 
-## Connecting Supabase (for Raghav)
-1. `npm install @supabase/supabase-js`
-2. Create `.env.local` with `VITE_SUPABASE_URL=...` and `VITE_SUPABASE_ANON_KEY=...` (**never** the service-role key)
-3. Create `src/lib/supabase.ts` with `createClient(import.meta.env.VITE_SUPABASE_URL, import.meta.env.VITE_SUPABASE_ANON_KEY)`
-4. Replace each `TODO Supabase` function body in `src/api/`. Keep the same inputs and outputs.
-5. In `AuthContext.tsx`, replace `mockSignIn` with Google OAuth and listen to `supabase.auth.onAuthStateChange`.
-6. Delete `src/mocks/` and `src/api/mockDb.ts` when nothing imports them, and remove the demo account picker in `pages/Login.tsx`.
+## Connecting to the backend
+1. Start the backend (`backend/`, see its README); by default it listens on `http://127.0.0.1:3000`. Set `HRDB_BACKEND_ORIGIN` to use another address.
+2. `npm run dev`: Vite serves the app on port 5173 and proxies `/api` and `/auth` to the backend, so the browser stays same-origin (no CORS, no keys in the frontend).
+3. The session is an HttpOnly cookie the frontend never reads; `src/api/http.ts` adds the `X-CSRF-Token` header to every change and turns error bodies into `ApiError`.
+4. The routes, inputs and outputs are in the backend's OpenAPI document (`/docs` and `/docs/json`, outside production).
 
 See **CONTRACT.md** for every function's inputs and outputs.

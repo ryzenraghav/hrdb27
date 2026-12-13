@@ -1,8 +1,9 @@
 import { useMemo, useRef, useState, type FormEvent } from 'react'
-import { Lock, Plus, Search, UserCog } from 'lucide-react'
+import { ArrowRightLeft, Lock, Plus, Search, UserCog } from 'lucide-react'
 import { isApiError } from '../../api/http'
 import { listTeams } from '../../api/teams'
 import { createUser, listAllUsers, replaceAdmin, updateUser } from '../../api/users'
+import { TransferDialog } from '../../components/contacts/TransferDialog'
 import { ReplaceAdminDialog } from '../../components/users/ReplaceAdminDialog'
 import { Button } from '../../components/ui/Button'
 import { Card, PageHeader } from '../../components/ui/Card'
@@ -16,6 +17,7 @@ import { useAsync } from '../../hooks/useAsync'
 import { ADMIN_LOCK_REASON, adminRowKind, NON_ADMIN_ROLES, replacementCandidates, replacementErrorMessage, singleFlight } from '../../lib/adminReplacement'
 import { ROLE_LABEL, type Role } from '../../lib/constants'
 import { displayName, initials } from '../../lib/format'
+import { assignableOwners } from '../../lib/permissions'
 import type { User, UserPatch } from '../../lib/types'
 
 const EMPTY_FORM = { email: '', name: '', role: 'member' as Role, teamId: '' }
@@ -30,6 +32,8 @@ const EMPTY_FORM = { email: '', name: '', role: 'member' as Role, teamId: '' }
  *    is never demoted, deactivated or reactivated on their own: the other admin uses Replace
  *    (POST /api/admin-replacements), which swaps them in one transaction (lib/adminReplacement.ts).
  * Users are never deleted: deactivate them instead (this also ends their sessions).
+ * Stage 4: Hand over moves ALL of a member's or ED's contacts to one person (preview, reason,
+ * confirm; Q-13 to Q-15), and can deactivate them in the same step.
  */
 export default function UsersPage() {
   const me = useCurrentUser()
@@ -50,6 +54,8 @@ export default function UsersPage() {
   const [replaceError, setReplaceError] = useState<string | null>(null)
   const replaceOnce = useMemo(() => singleFlight(replaceAdmin), [])
   const openTarget = useRef<string | null>(null)
+  const [handoverFrom, setHandoverFrom] = useState<User | null>(null)
+  const receivers = useMemo(() => assignableOwners(me, users.data ?? []), [me, users.data])
 
   const teamName = useMemo(() => new Map((teams.data ?? []).map((t) => [t.id, t.name])), [teams.data])
   // Which team each ED leads (from the teams list), so locked EDs can be shown as such.
@@ -264,19 +270,26 @@ export default function UsersPage() {
                           <span className="text-xs text-slate-400" title={ADMIN_LOCK_REASON[kind]}>
                             {u.isActive ? 'Active' : 'Deactivated'}
                           </span>
-                        ) : locked ? (
-                          <span className="text-xs text-slate-400" title={lockReason}>
-                            {u.isActive ? 'Active' : 'Deactivated'}
-                          </span>
                         ) : (
-                          <button
-                            onClick={() => setToggle(u)}
-                            className={`rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset ${
-                              u.isActive ? 'bg-emerald-50 text-emerald-700 ring-emerald-200 hover:bg-emerald-100' : 'bg-slate-100 text-slate-600 ring-slate-200 hover:bg-slate-200'
-                            }`}
-                          >
-                            {u.isActive ? 'Active' : 'Deactivated'}
-                          </button>
+                          <div className="flex items-center gap-2">
+                            {locked ? (
+                              <span className="text-xs text-slate-400" title={lockReason}>
+                                {u.isActive ? 'Active' : 'Deactivated'}
+                              </span>
+                            ) : (
+                              <button
+                                onClick={() => setToggle(u)}
+                                className={`rounded-full px-2.5 py-1 text-xs font-medium ring-1 ring-inset ${
+                                  u.isActive ? 'bg-emerald-50 text-emerald-700 ring-emerald-200 hover:bg-emerald-100' : 'bg-slate-100 text-slate-600 ring-slate-200 hover:bg-slate-200'
+                                }`}
+                              >
+                                {u.isActive ? 'Active' : 'Deactivated'}
+                              </button>
+                            )}
+                            <Button size="sm" variant="ghost" icon={<ArrowRightLeft className="size-4" />} aria-label={`Hand over ${name}'s contacts`} onClick={() => setHandoverFrom(u)}>
+                              Hand over
+                            </Button>
+                          </div>
                         )}
                       </td>
                     </tr>
@@ -341,6 +354,16 @@ export default function UsersPage() {
         </form>
       </Modal>
 
+      <TransferDialog
+        source={handoverFrom ? { kind: 'handover', from: handoverFrom } : null}
+        owners={receivers}
+        onClose={() => setHandoverFrom(null)}
+        onDone={(r) => {
+          toast.success(`Handed over ${r.count} contact${r.count === 1 ? '' : 's'}${r.fromDeactivated ? ' and deactivated the user' : ''}`)
+          setHandoverFrom(null)
+          users.reload()
+        }}
+      />
       <ReplaceAdminDialog
         key={replaceTarget?.id ?? 'closed'}
         outgoing={replaceTarget}

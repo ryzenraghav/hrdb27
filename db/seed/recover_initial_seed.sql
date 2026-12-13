@@ -8,7 +8,7 @@
 --     psql -X -w -h <host> -p <port> -U <superuser> -d <database> \
 --          -v confirm_target=<database>@<port> -v confirm_sysid=<system identifier> -f db/seed/recover_initial_seed.sql
 --   delete the seeded users and teams (one transaction):
---     ... -v confirm_target=<database>@<port> -v mode=delete -f db/seed/recover_initial_seed.sql
+--     ... -v confirm_target=<database>@<port> -v confirm_sysid=<system identifier> -v mode=delete -f db/seed/recover_initial_seed.sql
 --
 -- When to use which recovery:
 --   * A failed seed needs no recovery: it runs in one transaction and rolls back completely.
@@ -87,47 +87,50 @@ SET LOCAL search_path = pg_catalog, pg_temp;
 DO $check$
 DECLARE
   v_users bigint; v_teams bigint;
+  -- Each reason is appended with array_append(..., '...'::text). Written as problems || '...', the
+  -- untyped literal is read as an ARRAY literal and every refusal failed with "malformed array
+  -- literal" instead of its reason (Stage 5 F-01; fixed in Stage 6).
   problems text[] := '{}';
 BEGIN
   IF NOT (SELECT r.rolsuper FROM pg_catalog.pg_roles r WHERE r.rolname = current_user) THEN
     RAISE EXCEPTION 'RECOVER|REFUSED|run as the cluster superuser (the database owner''s account)';
   END IF;
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'hrdb_seed') THEN
-    problems := problems || 'the seed role hrdb_seed still exists; remove it first (db/seed/remove_seed_role.sql)';
+    problems := pg_catalog.array_append(problems, 'the seed role hrdb_seed still exists; remove it first (db/seed/remove_seed_role.sql)'::text);
   END IF;
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_stat_activity a
              WHERE a.datname = pg_catalog.current_database() AND a.pid <> pg_catalog.pg_backend_pid()
                AND a.backend_type = 'client backend') THEN
-    problems := problems || 'other sessions are connected to this database; stop the backend and close them';
+    problems := pg_catalog.array_append(problems, 'other sessions are connected to this database; stop the backend and close them'::text);
   END IF;
   SELECT count(*) INTO v_users FROM public.users;
   SELECT count(*) INTO v_teams FROM public.teams;
   IF v_users = 0 AND v_teams = 0 THEN
-    problems := problems || 'there are no users or teams; nothing to recover';
+    problems := pg_catalog.array_append(problems, 'there are no users or teams; nothing to recover'::text);
   END IF;
   IF v_users > 92 OR v_teams > 6 THEN
-    problems := problems || pg_catalog.format('%s users and %s teams is more than the initial seed creates', v_users, v_teams);
+    problems := pg_catalog.array_append(problems, pg_catalog.format('%s users and %s teams is more than the initial seed creates', v_users, v_teams));
   END IF;
   IF EXISTS (SELECT 1 FROM public.users WHERE google_sub IS NOT NULL) THEN
-    problems := problems || 'a user has linked a Google identity (someone has signed in)';
+    problems := pg_catalog.array_append(problems, 'a user has linked a Google identity (someone has signed in)'::text);
   END IF;
   IF EXISTS (SELECT 1 FROM public.users WHERE NOT is_active) THEN
-    problems := problems || 'a user was deactivated after the seed';
+    problems := pg_catalog.array_append(problems, 'a user was deactivated after the seed'::text);
   END IF;
   IF EXISTS (SELECT 1 FROM hrdb_auth.sessions) THEN
-    problems := problems || 'sign-in sessions exist';
+    problems := pg_catalog.array_append(problems, 'sign-in sessions exist'::text);
   END IF;
   IF EXISTS (SELECT 1 FROM public.contacts) THEN
-    problems := problems || 'contacts exist';
+    problems := pg_catalog.array_append(problems, 'contacts exist'::text);
   END IF;
   IF EXISTS (SELECT 1 FROM public.status_history) THEN
-    problems := problems || 'status history exists';
+    problems := pg_catalog.array_append(problems, 'status history exists'::text);
   END IF;
   IF EXISTS (SELECT 1 FROM public.uploads) THEN
-    problems := problems || 'uploads exist';
+    problems := pg_catalog.array_append(problems, 'uploads exist'::text);
   END IF;
   IF EXISTS (SELECT 1 FROM public.hr_pitch WHERE updated_by IS NOT NULL) THEN
-    problems := problems || 'an HR pitch section records an editor';
+    problems := pg_catalog.array_append(problems, 'an HR pitch section records an editor'::text);
   END IF;
   IF pg_catalog.cardinality(problems) > 0 THEN
     RAISE EXCEPTION 'RECOVER|REFUSED|%', pg_catalog.array_to_string(problems, '; ');

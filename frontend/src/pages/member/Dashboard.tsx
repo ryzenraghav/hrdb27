@@ -11,6 +11,7 @@ import { EmptyState, ErrorState, Spinner } from '../../components/ui/States'
 import { useCurrentUser } from '../../context/AuthContext'
 import { useAsync } from '../../hooks/useAsync'
 import { displayName, formatDate } from '../../lib/format'
+import { telHref } from '../../lib/phone'
 import type { Contact } from '../../lib/types'
 
 /** Follow-ups shown on the dashboard: overdue first (oldest first), then today's. */
@@ -76,7 +77,7 @@ export default function MemberDashboard() {
                         {c.company} · {overdue ? `overdue since ${formatDate(c.followUpDate)}` : 'due today'}
                       </p>
                     </Link>
-                    <a href={`tel:${c.phone}`} className="rounded-lg bg-brand-50 p-2 text-brand-700 hover:bg-brand-100" aria-label={`Call ${c.hrName}`}>
+                    <a href={telHref(c.phone)} className="rounded-lg bg-brand-50 p-2 text-brand-700 hover:bg-brand-100" aria-label={`Call ${c.hrName}`}>
                       <Phone className="size-4" />
                     </a>
                   </li>

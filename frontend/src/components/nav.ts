@@ -1,6 +1,8 @@
 import {
   BookOpenText,
   Building2,
+  ScrollText,
+  Trash2,
   LayoutDashboard,
   ListChecks,
   PencilLine,
@@ -38,6 +40,8 @@ export const NAV: Record<Role, NavItem[]> = {
     { to: '/admin/users', label: 'Users', icon: Users },
     { to: '/admin/teams', label: 'Teams', icon: Building2 },
     { to: '/admin/pitch', label: 'Edit HR Pitch', icon: PencilLine },
+    { to: '/admin/deleted', label: 'Deleted contacts', icon: Trash2 },
+    { to: '/admin/audit', label: 'Audit log', icon: ScrollText },
     { to: '/upload', label: 'Upload', icon: Upload },
     { to: '/pitch', label: 'HR Pitch', icon: BookOpenText },
   ],

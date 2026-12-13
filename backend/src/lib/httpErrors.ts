@@ -54,3 +54,27 @@ export class UnprocessableError extends HttpError {
     this.name = 'UnprocessableError';
   }
 }
+
+/**
+ * 503 with Retry-After (Stage 7): the database could not take a lock, cancelled the statement at
+ * its time limit, or chose this transaction as a deadlock or serialization victim. The transaction
+ * was rolled back, so nothing changed and the same request may simply be sent again.
+ */
+export class DatabaseBusyError extends HttpError {
+  readonly retryAfterSeconds: number;
+  constructor(retryAfterSeconds = 2) {
+    super(503, 'database_busy', 'The database is busy right now; nothing was changed. Try again in a moment.');
+    this.name = 'DatabaseBusyError';
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}
+
+/** 429 with Retry-After: too many requests of one kind by this user in the current window. */
+export class RateLimitedHttpError extends HttpError {
+  readonly retryAfterSeconds: number;
+  constructor(code: string, message: string, retryAfterSeconds: number) {
+    super(429, code, message);
+    this.name = 'RateLimitedHttpError';
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
+}

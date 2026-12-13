@@ -88,7 +88,9 @@ describe('OpenAPI document: route coverage', () => {
       .sort();
     const documented = operations.map((o) => o.key).sort();
     expect(documented).toEqual(registered);
-    expect(documented).toHaveLength(29); // 28 + POST /api/admin-replacements (Q-18, 2026-12-12)
+    // 28 + POST /api/admin-replacements (Q-18, 2026-12-12) + 10 Stage 4 routes (deleted list, delete,
+    // restore, transfer preview and commit, export, import template, preview and commit, audit log).
+    expect(documented).toHaveLength(39);
   });
 
   it('every registered route outside the docs UI is accounted for (nothing hidden)', () => {
@@ -126,7 +128,7 @@ describe('OpenAPI document: tags, summaries and security', () => {
   it('tags follow the path: /api/<area> -> <area>; /auth -> auth; /health -> health', () => {
     const expected: Record<string, string> = {
       contacts: 'contacts', users: 'users', teams: 'teams', 'hr-pitch': 'pitch', uploads: 'uploads', dashboard: 'dashboard',
-      'admin-replacements': 'users',
+      'admin-replacements': 'users', 'audit-log': 'audit',
     };
     for (const { key, path, op } of operations) {
       const [first, second] = path.split('/').filter(Boolean);

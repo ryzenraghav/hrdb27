@@ -50,6 +50,13 @@ pg() { "$PGBIN/psql" -X -w -q -h 127.0.0.1 -p "$PORT" -U postgres -v ON_ERROR_ST
 # Roles the archive grants to must exist; they get no password and cannot log in.
 pg -d postgres -c "CREATE ROLE hrdb_app NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT" \
    -c "CREATE DATABASE $DB" || die "could not prepare the throwaway database"
+# From migration 0011 the archive also grants to the sign-in role hrdb_login (Stage 8: a 0011 backup
+# does not restore without it, because pg_dump does not include roles). The same applies to any real
+# recovery: create hrdb_app and hrdb_login on the target cluster before pg_restore.
+if "$PGBIN/pg_restore" -s -f - "$BACKUP" 2>/dev/null | grep -qE '(TO|FROM) hrdb_login\b'; then
+  pg -d postgres -c "CREATE ROLE hrdb_login NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT" \
+    || die "could not create hrdb_login on the throwaway"
+fi
 sha_ok || die "SHA-256 changed before the restore"
 "$PGBIN/pg_restore" -h 127.0.0.1 -p "$PORT" -U postgres -d "$DB" --single-transaction --exit-on-error "$BACKUP" \
   >"$WORK/restore.log" 2>&1 || die "the restore into the throwaway failed (see $WORK/restore.log with KEEP=1)"

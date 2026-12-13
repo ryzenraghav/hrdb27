@@ -11,6 +11,7 @@ import { Card } from '../ui/Card'
 import { Input, Select } from '../ui/Field'
 import { EmptyState, ErrorState, Skeleton } from '../ui/States'
 import { StatusBadge } from './StatusBadge'
+import { formatIndianPhone, telHref } from '../../lib/phone'
 
 interface Props {
   /** Fixed filters set by the page, e.g. only one member's or one team's contacts. They only narrow what the backend already lets the user see. */
@@ -24,13 +25,16 @@ interface Props {
   /** Change this number to force a reload (e.g. after adding a contact). */
   reloadKey?: number
   emptyAction?: ReactNode
+  /** Stage 4: show checkboxes (bulk transfer). The page keeps the selection. */
+  selected?: ReadonlySet<string>
+  onToggleSelect?: (ids: string[], on: boolean) => void
 }
 
 /**
  * Reusable contacts table with search, status filter and pages (GET /api/contacts).
  * On phones it shows cards instead of a wide table.
  */
-export function ContactTable({ ownerId, teamId, showOwner, toolbar, onStatusClick, reloadKey = 0, emptyAction }: Props) {
+export function ContactTable({ ownerId, teamId, showOwner, toolbar, onStatusClick, reloadKey = 0, emptyAction, selected, onToggleSelect }: Props) {
   // "State" = values that can change and redraw the screen when they do.
   const [search, setSearch] = useState('')
   const [status, setStatus] = useState<Status | ''>('')
@@ -50,6 +54,20 @@ export function ContactTable({ ownerId, teamId, showOwner, toolbar, onStatusClic
   const total = data?.page.total ?? 0
   const totalPages = Math.max(1, data?.page.totalPages ?? 1)
   const filtered = !!(search || status)
+  const selectable = selected !== undefined && onToggleSelect !== undefined
+  const pageIds = rows.map((c) => c.id)
+  const allOnPage = selectable && pageIds.length > 0 && pageIds.every((cid) => selected.has(cid))
+  const checkbox = (c: Contact) =>
+    selectable ? (
+      <input
+        type="checkbox"
+        aria-label={`Select ${c.hrName}`}
+        checked={selected.has(c.id)}
+        onClick={(e) => e.stopPropagation()}
+        onChange={(e) => onToggleSelect([c.id], e.target.checked)}
+        className="size-4"
+      />
+    ) : null
 
   function statusCell(c: Contact) {
     return onStatusClick ? (
@@ -117,6 +135,11 @@ export function ContactTable({ ownerId, teamId, showOwner, toolbar, onStatusClic
             <table className="w-full text-sm">
               <thead className="bg-slate-50 text-left text-xs font-medium tracking-wide text-slate-500 uppercase">
                 <tr>
+                  {selectable && (
+                    <th className="w-10 px-4 py-3">
+                      <input type="checkbox" aria-label="Select all on this page" checked={allOnPage} onChange={(e) => onToggleSelect(pageIds, e.target.checked)} className="size-4" />
+                    </th>
+                  )}
                   <th className="px-4 py-3">HR name</th>
                   <th className="px-4 py-3">Company</th>
                   <th className="px-4 py-3">Phone</th>
@@ -133,13 +156,14 @@ export function ContactTable({ ownerId, teamId, showOwner, toolbar, onStatusClic
                     onClick={() => navigate(`/contacts/${c.id}`)}
                     className={`cursor-pointer hover:bg-slate-50 ${c.status === 'Blacklisted' ? 'bg-red-50/40' : ''}`}
                   >
+                    {selectable && <td className="px-4 py-3">{checkbox(c)}</td>}
                     <td className="px-4 py-3 font-medium text-slate-900">
                       <Link to={`/contacts/${c.id}`} onClick={(e) => e.stopPropagation()} className="hover:text-brand-700 hover:underline">
                         {c.hrName}
                       </Link>
                     </td>
                     <td className="px-4 py-3 text-slate-600">{c.company}</td>
-                    <td className="px-4 py-3 whitespace-nowrap text-slate-600">{c.phone}</td>
+                    <td className="px-4 py-3 whitespace-nowrap text-slate-600">{formatIndianPhone(c.phone)}</td>
                     <td className="max-w-48 truncate px-4 py-3 text-slate-600">{c.email ?? '—'}</td>
                     {showOwner && <td className="px-4 py-3 whitespace-nowrap text-slate-600">{c.owner?.name ?? '—'}</td>}
                     <td className="px-4 py-3">{statusCell(c)}</td>
@@ -154,6 +178,7 @@ export function ContactTable({ ownerId, teamId, showOwner, toolbar, onStatusClic
           <ul className="divide-y divide-slate-100 md:hidden">
             {rows.map((c) => (
               <li key={c.id} className={`flex gap-3 p-4 ${c.status === 'Blacklisted' ? 'bg-red-50/40' : ''}`}>
+                {selectable && <div className="pt-1">{checkbox(c)}</div>}
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
                     <Link to={`/contacts/${c.id}`} className="min-w-0">
@@ -166,8 +191,8 @@ export function ContactTable({ ownerId, teamId, showOwner, toolbar, onStatusClic
                     {statusCell(c)}
                   </div>
                   <div className="mt-2 flex items-center gap-2">
-                    <a href={`tel:${c.phone}`} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-700">
-                      <Phone className="size-3.5" /> {c.phone}
+                    <a href={telHref(c.phone)} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-700">
+                      <Phone className="size-3.5" /> {formatIndianPhone(c.phone)}
                     </a>
                     {c.email && (
                       <a href={`mailto:${c.email}`} className="inline-flex items-center gap-1.5 rounded-lg bg-slate-100 px-2.5 py-1.5 text-xs font-medium text-slate-700" aria-label={`Email ${c.hrName}`}>

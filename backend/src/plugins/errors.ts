@@ -1,4 +1,4 @@
-import type { FastifyError, FastifyInstance } from 'fastify';
+import type { FastifyError, FastifyInstance, FastifyReply } from 'fastify';
 import { hasZodFastifySchemaValidationErrors } from 'fastify-type-provider-zod';
 import { translateDbError } from '../db/pgErrors.js';
 import { HttpError } from '../lib/httpErrors.js';
@@ -10,6 +10,12 @@ import { HttpError } from '../lib/httpErrors.js';
  */
 export interface ApiErrorBody {
   error: { code: string; message: string; details?: unknown };
+}
+
+/** Stage 7: 503 database_busy and 429 carry Retry-After (whole seconds). */
+function setRetryAfter(reply: FastifyReply, err: HttpError): void {
+  const seconds = (err as HttpError & { retryAfterSeconds?: unknown }).retryAfterSeconds;
+  if (typeof seconds === 'number' && Number.isInteger(seconds) && seconds > 0) reply.header('Retry-After', String(seconds));
 }
 
 export function registerErrorHandling(app: FastifyInstance): void {
@@ -29,6 +35,7 @@ export function registerErrorHandling(app: FastifyInstance): void {
     // (this includes 503s such as "sign-in not configured").
     if (err instanceof HttpError) {
       if (err.statusCode >= 500) request.log.warn({ code: err.code }, 'request refused');
+      setRetryAfter(reply, err);
       const body: ApiErrorBody = { error: { code: err.code, message: err.message } };
       return reply.status(err.statusCode).send(body);
     }
@@ -40,6 +47,7 @@ export function registerErrorHandling(app: FastifyInstance): void {
     if (mapped !== null) {
       const db = err as unknown as { code?: string; constraint?: string };
       request.log.info({ dbRefusal: { code: db.code, constraint: db.constraint }, status: mapped.statusCode }, 'database refused the request');
+      setRetryAfter(reply, mapped);
       const body: ApiErrorBody = { error: { code: mapped.code, message: mapped.message } };
       return reply.status(mapped.statusCode).send(body);
     }

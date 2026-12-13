@@ -100,13 +100,14 @@ SELECT pg_temp.chk('M0 function body, marker and trigger are exactly the reviewe
   :'pin_revoke_src' = 'da7e04292a3b8eb00dd1cc706b4ed5ba'
   AND :'pin_revoke_comment' = 'HRDB migration 0006: revokes every active session of a user whose is_active changes from true.'
   AND :'pin_revoke_trigger' LIKE 'CREATE TRIGGER trg_users_revoke_sessions_on_deactivation AFTER UPDATE OF is_active ON public.users FOR EACH ROW WHEN (((old.is_active IS TRUE) AND (new.is_active IS NOT TRUE))) EXECUTE FUNCTION hrdb_auth.revoke_sessions_on_deactivation() [O]');
-SELECT pg_temp.chk('I1 16 policies; all identical to hrdb27 before 0006 (0006 adds none)', :'pin_policy_count' = '16'
-  AND :'pin_other_policies' = '354e048476487cdab317f9b57e9aa939', 'md5 ' || :'pin_other_policies');
-SELECT pg_temp.chk('I2 every other function identical, incl. login_google, resolve_session, revoke_session, revoke_my_sessions',
-  :'pin_other_functions' = '46f76cdd1ad31b2d80dfdff0aef0c5e1', 'md5 ' || :'pin_other_functions');
+-- With 0009 applied (it changes three policies and adds audit_log's two), the pins must equal its reviewed state instead.
+SELECT pg_temp.chk('I1 16 policies (18 with 0009); all identical to hrdb27 before 0006, or to the reviewed 0009 or 0011 state (0006 adds none)', :'pin_policy_count' = CASE :'pin_has0009' WHEN 't' THEN '18' ELSE '16' END
+  AND :'pin_other_policies' = CASE WHEN :'pin_has0011' THEN '72ef2859b9bae4d900f42cbc86177652' WHEN :'pin_has0009' THEN '3c1eb3b8e0da54af034663cbf6b0e412' ELSE '354e048476487cdab317f9b57e9aa939' END, 'md5 ' || :'pin_other_policies');
+SELECT pg_temp.chk('I2 every other function identical, incl. login_google, resolve_session, revoke_session, revoke_my_sessions (or the reviewed 0011 state)',
+  :'pin_other_functions' = CASE WHEN :'pin_has0011' THEN '57df9d178a239afb875be85c57148ab8' ELSE '46f76cdd1ad31b2d80dfdff0aef0c5e1' END, 'md5 ' || :'pin_other_functions');
 SELECT pg_temp.chk('I3 every other trigger identical, and enabled as before', :'pin_other_triggers' = 'e5fd8ea50dc0a50a72f0544999f5117b',
   'md5 ' || :'pin_other_triggers');
-SELECT pg_temp.chk('I4 table and column grants identical (public and hrdb_auth)', :'pin_grants' = '35bf4e1227873a7c09250a59dc697023',
+SELECT pg_temp.chk('I4 table and column grants identical (public and hrdb_auth; or the reviewed 0009, 0010 or 0011 state)', :'pin_grants' = CASE WHEN :'pin_has0011' THEN 'dde85a668311c88125f839aaafec3cd7' WHEN :'pin_has0010' THEN 'bfc852ac67f37e0badfb0201e4bf2db3' WHEN :'pin_has0009' THEN 'b289efb682a3280c6b06e0d4c805c2ae' ELSE '35bf4e1227873a7c09250a59dc697023' END,
   'md5 ' || :'pin_grants');
 
 SELECT pg_temp.chk('M1 trigger function: SECURITY DEFINER, owner postgres, pinned path, no PUBLIC/hrdb_app EXECUTE',

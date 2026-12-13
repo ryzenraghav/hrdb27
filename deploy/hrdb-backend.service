@@ -1,0 +1,35 @@
+# HRDB backend (Stage 8 pilot): systemd unit. Install as /etc/systemd/system/hrdb-backend.service.
+# Settings: /etc/hrdb/backend.env (from deploy/backend.env.production.example; root:hrdb 0640).
+# Passwords: /etc/hrdb/pgpass (hrdb:hrdb 0600), lines for hrdb_app and hrdb_login only.
+[Unit]
+Description=HRDB backend (Fastify)
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=hrdb
+Group=hrdb
+WorkingDirectory=/opt/hrdb/backend
+EnvironmentFile=/etc/hrdb/backend.env
+Environment=PGPASSFILE=/etc/hrdb/pgpass
+ExecStart=/usr/bin/node dist/server.js
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+
+# Hardening: no new privileges, read-only system, private /tmp, nothing writable but nothing needed.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+LockPersonality=true
+ReadOnlyPaths=/opt/hrdb /etc/hrdb
+
+[Install]
+WantedBy=multi-user.target

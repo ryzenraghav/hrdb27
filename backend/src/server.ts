@@ -60,6 +60,11 @@ async function main(): Promise<void> {
       { role: facts.currentUser, database: config.db.database, host: config.db.host, port: config.db.port },
       'database connection verified (restricted role, row security on)',
     );
+    // Stage 7: the sign-in pool must be its own restricted role too.
+    if (app.loginDb !== null && config.db.login !== null) {
+      await assertSafeRole(app.loginDb, config.db.login.user);
+      app.log.info({ role: config.db.login.user }, 'sign-in database connection verified (restricted role)');
+    }
   } catch (err) {
     app.log.fatal({ err }, 'startup database check failed; not starting');
     await app.close().catch(() => undefined);

@@ -26,7 +26,17 @@ Not yet configured: the production Google OAuth client ID, production origins an
   - `statement_timeout`: 10 s
   - `idle_in_transaction_session_timeout`: 15 s
   - `application_name=hrdb-backend`
+  - `lock_timeout`: 5 s (`DB_LOCK_TIMEOUT_MS`, below the statement timeout). A request that waits longer for a lock, or hits the statement timeout, a deadlock or a serialization failure, is rolled back and answered `503 database_busy` with `Retry-After: 2`; nothing was changed and the request can be retried.
+- **Verified identity (migration 0011, Stage 7).** Once 0011 is applied, the database gives a transaction a user identity only through `hrdb_auth.begin_request(<hash of the session token>)`, which checks the session and stamps the transaction with an HMAC that `current_app_user_id()` verifies. A hand-set `app.user_id` gives no identity, so the `hrdb_app` login alone cannot act as another user. The backend detects 0011 on its own and passes the session's token hash with every user transaction; a session that ended mid-request gives `401`.
+  - Sign-in (`login_google`) then runs only as the separate role `hrdb_login`: set `LOGIN_DATABASE_URL` (same host, port and database, role `DB_LOGIN_ROLE`, default `hrdb_login`, password in the password file). Without it, sign-in answers `503 auth_not_configured` and no session is created.
+  - Residual risk: whoever holds **both** logins can still create sessions. Closing that needs Google token verification inside the database or a separate sign-in service (see `db/plans/20261213_stage7_security_hardening.md`).
+- **Import rate limit.** 30 import previews or commits per user per 10 minutes, failed attempts included (`429 rate_limited`, `Retry-After: 60`). With 0011 the count lives in the database (`public.take_rate_limit`), shared by every backend process; before 0011 it is kept per process in memory.
 - **Logs** remove secret fields such as authorization headers, cookies, tokens and passwords.
+- **Database TLS (Stage 8).** `DB_SSL_MODE` is `disable`, `require` (encrypted, certificate not checked) or `verify-full`. It defaults to `disable` for a loopback host and `verify-full` otherwise. In production a database on another host must use `verify-full`; `DB_SSL_ROOT_CERT` names a CA file. Both pools (app and sign-in) use the same setting.
+- **No caching of API answers (Stage 8).** Every `/api/*` and `/auth/*` response carries `Cache-Control: no-store` unless a route sets its own, so no proxy or browser cache keeps contact data or session answers.
+- **Client address behind a proxy (Stage 8.1).** `TRUST_PROXY=loopback` believes `X-Forwarded-For` only from 127.0.0.1 or ::1 (Caddy on the same machine); the default `none` ignores it. The address is stored with each session.
+- **Request logs (Stage 8.1)** show the method, the path without its query string, and the request id: searches (names, phone numbers, emails) never reach the log.
+- **Production deployment:** see `../deploy/README.md`.
 - **Error responses** never include stack traces, SQL or database messages.
 - **Health endpoints** return no version strings, host names or role names.
 
@@ -158,6 +168,7 @@ PostgreSQL itself discards the identity at the end of the transaction.
      HRDB_E2E_ADMIN_URL=postgresql://postgres@127.0.0.1:5499/hrdb_e2e npx vitest run test/e2e
      ```
   5. Delete the cluster.
+  - With migration 0011 on the throwaway, also create the role `hrdb_login` and set `HRDB_E2E_LOGIN_URL=postgresql://hrdb_login@127.0.0.1:<port>/hrdb_e2e` (checked: 127.0.0.1, never 5433, database `hrdb_e2e`, role `hrdb_login`); this enables the Stage 7 block. The integration suite sets identities without a session, so it runs against 0010 or earlier only.
 - `test/integration/authz.test.ts` also checks hrdb27's migration state, read-only: each of 0005 and 0006 must be exactly the reviewed version or wholly absent, and the level must equal `HRDB_EXPECTED_MIGRATION` (`0006` by default, hrdb27's recorded state since 2026-12-11; `0004` or `0005` only for a copy in an earlier state).
 
 **Maintenance windows.** While a migration is applied to hrdb27, no backend process may be connected to it: stop `npm run dev`, `node dist/server.js` and any integration or e2e `vitest` run first, and start them again only after post-apply verification (`db/plans/20261211_apply_0005_0006.md`, step 0).

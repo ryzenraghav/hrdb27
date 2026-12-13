@@ -6,7 +6,16 @@
 -- The expected values live in the tests (contact_ownership_0005_test.sql,
 -- session_revocation_0006_test.sql), not here. Migration 0007's own function and triggers are
 -- excluded from the "everything else" pins, so the 0005/0006 tests stay valid once 0007 is applied;
--- 0007 is pinned and tested by admin_invariant_0007_test.sql.
+-- 0007 is pinned and tested by admin_invariant_0007_test.sql. 0008's and 0009's own functions and
+-- triggers are excluded the same way (tested by tests/db/contact_integrity/ and tests/db/stage4/).
+-- 0009 also changes three policies and adds audit_log with its grants: has0009 lets a test accept
+-- exactly the reviewed pre-0009 pins or exactly the reviewed 0009 pins, nothing else. 0010's own
+-- functions and triggers are excluded too (tested by tests/db/stage6/); its one grant (INSERT on
+-- uploads.import_fingerprint) makes has0010 select exactly the reviewed 0010 grants pin.
+-- 0011 (Stage 7): its new functions and triggers are excluded the same way (tested by tests/db/stage7/);
+-- it also REPLACES existing functions on purpose (current_app_user_id, the two team triggers, the role
+-- and team helpers' search_path, login_google's ACL) and adds tables with grants, so has0011 selects
+-- exactly the reviewed 0011 pins for "every other function" and for the grants.
 
 SET LOCAL search_path = pg_catalog, pg_temp;
 SELECT
@@ -21,6 +30,12 @@ SELECT
              WHERE n.nspname = 'hrdb_auth' AND p.proname = 'revoke_sessions_on_deactivation'), '') AS revoke_comment,
   coalesce((SELECT pg_get_triggerdef(t.oid) || ' [' || t.tgenabled::text || ']' FROM pg_trigger t
              WHERE t.tgname = 'trg_users_revoke_sessions_on_deactivation'), '') AS revoke_trigger,
+  -- Is 0009 applied? ('t' or 'f')
+  (pg_catalog.to_regclass('public.audit_log') IS NOT NULL) AS has0009,
+  -- Is 0010 applied? ('t' or 'f')
+  (pg_catalog.to_regprocedure('public.users_admin_actor_guard()') IS NOT NULL) AS has0010,
+  -- Is 0011 applied? ('t' or 'f')
+  (pg_catalog.to_regprocedure('hrdb_auth.begin_request(bytea)') IS NOT NULL) AS has0011,
   -- Everything the two migrations must NOT change
   (SELECT count(*) FROM pg_policies WHERE schemaname = 'public') AS policy_count,
   (SELECT md5(string_agg(policyname || '|' || cmd || '|' || array_to_string(roles, ',') || '|' || permissive
@@ -33,12 +48,23 @@ SELECT
      FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
     WHERE n.nspname IN ('public', 'hrdb_auth')
       AND p.proname NOT IN ('contacts_write_guard', 'revoke_sessions_on_deactivation',
-                            'enforce_two_active_admins')) AS other_functions,  -- 0007's own, tested by admin_invariant_0007_test.sql
+                            'enforce_two_active_admins',  -- 0007's own, tested by admin_invariant_0007_test.sql
+                            'contacts_blacklist_guard', 'contacts_bump_version',  -- 0008's own, tested by contact_integrity/
+                            'audit_log_stamp', 'audit_log_append_only', 'audit_admin_change', 'audit_contact_deletion',
+                            'contact_soft_delete', 'contact_restore', 'contacts_deleted_list',  -- 0009's own, tested by stage4/
+                            'users_admin_actor_guard', 'contacts_owner_active_guard', 'contacts_handover_deleted',  -- 0010's own, tested by stage6/
+                            'identity_mac', 'begin_request', 'current_app_session_id', 'record_sign_in_denied', 'take_rate_limit',
+                            'users_admin_owns_no_contacts', 'contacts_owner_eligible_guard', 'contacts_restore_owner_guard')) AS other_functions,  -- 0011's own, tested by stage7/
   (SELECT md5(string_agg(t.tgrelid::regclass::text || '|' || pg_get_triggerdef(t.oid) || '|' || t.tgenabled::text,
                          ',' ORDER BY t.tgrelid::regclass::text, t.tgname))
      FROM pg_trigger t JOIN pg_class tc ON tc.oid = t.tgrelid
     WHERE NOT t.tgisinternal AND t.tgname <> 'trg_users_revoke_sessions_on_deactivation'
       AND t.tgname NOT LIKE 'trg\_users\_two\_active\_admins\_%'  -- 0007's own three triggers
+      AND t.tgname NOT IN ('trg_contacts_blacklist_guard', 'trg_contacts_version')  -- 0008's own two triggers
+      AND t.tgname NOT IN ('trg_audit_log_stamp', 'trg_audit_log_append_only', 'trg_audit_log_no_truncate', 'trg_users_audit',
+                           'trg_teams_audit', 'trg_hr_pitch_audit', 'trg_contacts_deletion_audit')  -- 0009's own seven triggers
+      AND t.tgname NOT IN ('trg_users_admin_actor_ins', 'trg_users_admin_actor_upd', 'trg_contacts_owner_active')  -- 0010's own three
+      AND t.tgname NOT IN ('trg_users_admin_owns_no_contacts', 'trg_contacts_owner_eligible', 'trg_contacts_restore_owner')  -- 0011's own three
       AND tc.relpersistence <> 't') AS other_triggers,  -- temporary tables (the test's commit lock) excluded
   (SELECT md5(string_agg(n.nspname || '.' || c.relname || '|' || coalesce(c.relacl, acldefault((CASE c.relkind WHEN 'S' THEN 's' ELSE 'r' END)::"char", c.relowner))::text
                          || '|' || c.relrowsecurity

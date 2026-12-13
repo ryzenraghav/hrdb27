@@ -1,0 +1,11 @@
+# HRDB pilot: nightly backup at 01:30 server time (with hrdb-backup.service). Install both in
+# /etc/systemd/system/, then: systemctl enable --now hrdb-backup.timer
+[Unit]
+Description=Nightly HRDB database backup
+
+[Timer]
+OnCalendar=*-*-* 01:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target

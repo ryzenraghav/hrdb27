@@ -23,3 +23,18 @@ export function integrationConfig(overrides: Record<string, string> = {}): AppCo
   env.DATABASE_URL ??= BASE_ENV.DATABASE_URL;
   return loadConfig(env);
 }
+
+/**
+ * Stage 7 (migration 0011): the sign-in-only connection for end-to-end runs, from HRDB_E2E_LOGIN_URL.
+ * Accepted only for a throwaway database (127.0.0.1, never port 5433, database hrdb_e2e, role
+ * hrdb_login); absent, the app has no sign-in pool (fine before 0011).
+ */
+export function e2eLoginOverride(): Record<string, string> {
+  const raw = process.env.HRDB_E2E_LOGIN_URL;
+  if (raw === undefined || raw === '') return {};
+  const u = new URL(raw);
+  if (u.hostname !== '127.0.0.1' || u.port === '5433' || u.port === '' || u.pathname !== '/hrdb_e2e' || decodeURIComponent(u.username) !== 'hrdb_login') {
+    throw new Error(`refusing to use ${u.hostname}:${u.port}${u.pathname} as ${u.username} for end-to-end sign-in`);
+  }
+  return { LOGIN_DATABASE_URL: raw };
+}

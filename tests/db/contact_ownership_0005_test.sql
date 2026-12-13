@@ -49,14 +49,14 @@ SELECT set_config('hrdb_test.mode', :'mode', true) IS NOT NULL AS mode_recorded 
 -- -----------------------------------------------------------------------------
 \ir lib/state_pins.sql
 SELECT set_config('hrdb_test.state_mismatch', concat_ws('; ',
-  CASE WHEN :'pin_policy_count' <> '16' THEN 'expected the 16 policies of 0004 (found ' || :'pin_policy_count' || ')' END,
+  CASE WHEN :'pin_policy_count' <> CASE :'pin_has0009' WHEN 't' THEN '18' ELSE '16' END THEN 'expected the 16 policies of 0004, or 18 with 0009 (found ' || :'pin_policy_count' || ')' END,
   CASE WHEN :'mode' = 'pre' AND :'pin_guard_comment' LIKE 'HRDB migration 0005:%' THEN '0005 is already applied (use -v mode=applied)' END,
   CASE WHEN :'mode' = 'pre' AND :'pin_guard_src' <> 'e71af3f5fde463a2b2ebe74716a2eb2b' THEN 'contacts_write_guard is not the 0004 version' END,
   CASE WHEN :'mode' = 'pre' AND :'pin_insert_policy' <> 'ddb8d0681fdd9a2a0552a5c195a28ed3' THEN 'contacts_insert_policy is not the 0004 version' END,
   CASE WHEN :'mode' = 'applied' AND :'pin_guard_comment' NOT LIKE 'HRDB migration 0005:%' THEN '0005 is not applied (no 0005 marker on contacts_write_guard)' END,
   CASE WHEN :'mode' = 'applied' AND :'pin_guard_src' <> 'b16dbdb0f80cb8d5ffa29c259f47e72f' THEN 'contacts_write_guard body is not the 0005 version (md5 ' || :'pin_guard_src' || ')' END,
   CASE WHEN :'mode' = 'applied' AND :'pin_guard_comment' <> 'HRDB migration 0005: stamps created_by; members create only for themselves and never reassign; EDs assign only to active members of their own team; admins to any active member or ED.' AND :'pin_guard_comment' LIKE 'HRDB migration 0005:%' THEN 'the 0005 marker comment differs' END,
-  CASE WHEN :'mode' = 'applied' AND :'pin_insert_policy' <> '7d6ca296602767bf833a69ea93209feb' THEN 'contacts_insert_policy is not the 0005 version (md5 ' || :'pin_insert_policy' || ')' END
+  CASE WHEN :'mode' = 'applied' AND :'pin_insert_policy' <> CASE WHEN :'pin_has0011' THEN 'b4e7ddbab12a4141025142c56f8eda09' ELSE '7d6ca296602767bf833a69ea93209feb' END THEN 'contacts_insert_policy is not the 0005 version, or 0011''s rewrite of it (md5 ' || :'pin_insert_policy' || ')' END
 ), true) IS NOT NULL AS state_checked \gset
 DO $state$
 BEGIN
@@ -102,16 +102,20 @@ RESET search_path;
 -- The structure now must be exactly the reviewed 0005 state, and nothing else may differ from
 -- hrdb27 as it was before 0005 (values read from hrdb27 and its copies, 2026-12-11).
 \ir lib/state_pins.sql
-SELECT pg_temp.chk('M0 guard body, marker and insert policy are exactly the reviewed 0005 versions',
-  :'pin_guard_src' = 'b16dbdb0f80cb8d5ffa29c259f47e72f' AND :'pin_insert_policy' = '7d6ca296602767bf833a69ea93209feb'
+SELECT pg_temp.chk('M0 guard body, marker and insert policy are exactly the reviewed 0005 versions (the policy: or 0011''s rewrite)',
+  :'pin_guard_src' = 'b16dbdb0f80cb8d5ffa29c259f47e72f'
+  AND :'pin_insert_policy' = CASE WHEN :'pin_has0011' THEN 'b4e7ddbab12a4141025142c56f8eda09' ELSE '7d6ca296602767bf833a69ea93209feb' END
   AND :'pin_guard_comment' LIKE 'HRDB migration 0005:%');
-SELECT pg_temp.chk('I1 16 policies; the other 15 identical to hrdb27 before 0005', :'pin_policy_count' = '16'
-  AND :'pin_other_policies' = '354e048476487cdab317f9b57e9aa939', 'md5 ' || :'pin_other_policies');
-SELECT pg_temp.chk('I2 every other function in public and hrdb_auth identical (body, definer, path, ACL, owner)',
-  :'pin_other_functions' = '46f76cdd1ad31b2d80dfdff0aef0c5e1', 'md5 ' || :'pin_other_functions');
+-- With 0009 applied (it changes three policies and adds audit_log's two), the pins must equal its reviewed state instead.
+-- With 0011 applied (it wraps each identity helper call in the policies in a sub-select, nothing else; the
+-- migration checks the round trip), they must equal the reviewed 0011 state.
+SELECT pg_temp.chk('I1 16 policies (18 with 0009); the others identical to hrdb27 before 0005 (or to the reviewed 0009 or 0011 state)', :'pin_policy_count' = CASE :'pin_has0009' WHEN 't' THEN '18' ELSE '16' END
+  AND :'pin_other_policies' = CASE WHEN :'pin_has0011' THEN '72ef2859b9bae4d900f42cbc86177652' WHEN :'pin_has0009' THEN '3c1eb3b8e0da54af034663cbf6b0e412' ELSE '354e048476487cdab317f9b57e9aa939' END, 'md5 ' || :'pin_other_policies');
+SELECT pg_temp.chk('I2 every other function in public and hrdb_auth identical (body, definer, path, ACL, owner) (or the reviewed 0011 state)',
+  :'pin_other_functions' = CASE WHEN :'pin_has0011' THEN '57df9d178a239afb875be85c57148ab8' ELSE '46f76cdd1ad31b2d80dfdff0aef0c5e1' END, 'md5 ' || :'pin_other_functions');
 SELECT pg_temp.chk('I3 every other trigger identical, and enabled as before', :'pin_other_triggers' = 'e5fd8ea50dc0a50a72f0544999f5117b',
   'md5 ' || :'pin_other_triggers');
-SELECT pg_temp.chk('I4 table and column grants identical (public and hrdb_auth)', :'pin_grants' = '35bf4e1227873a7c09250a59dc697023',
+SELECT pg_temp.chk('I4 table and column grants identical (public and hrdb_auth; or the reviewed 0009, 0010 or 0011 state)', :'pin_grants' = CASE WHEN :'pin_has0011' THEN 'dde85a668311c88125f839aaafec3cd7' WHEN :'pin_has0010' THEN 'bfc852ac67f37e0badfb0201e4bf2db3' WHEN :'pin_has0009' THEN 'b289efb682a3280c6b06e0d4c805c2ae' ELSE '35bf4e1227873a7c09250a59dc697023' END,
   'md5 ' || :'pin_grants');
 SELECT pg_temp.chk('I5 the guard trigger is attached to contacts and enabled',
   EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'trg_contacts_write_guard' AND tgrelid = 'public.contacts'::regclass AND tgenabled = 'O'));
@@ -136,11 +140,13 @@ SELECT pg_temp.chk('M5 every other function unchanged (body and ACL)',
      FROM pg_proc p WHERE p.pronamespace IN ('public'::regnamespace, 'hrdb_auth'::regnamespace)
       AND p.proname <> 'contacts_write_guard') = current_setting('hrdb_test.others_before'));
 \endif
-SELECT pg_temp.chk('M6 hrdb_app privileges unchanged: 51 writable columns, DELETE only on hr_pitch',
+-- With 0009 applied: + uploads.import_key and the 4 audit_log columns hrdb_app may insert (56);
+-- with 0010 also uploads.import_fingerprint (57).
+SELECT pg_temp.chk('M6 hrdb_app privileges unchanged: 51 writable columns (56 with 0009, 57 with 0010), DELETE only on hr_pitch',
   (SELECT count(*) FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid CROSS JOIN (VALUES ('INSERT'), ('UPDATE')) p(priv)
     WHERE c.relnamespace = 'public'::regnamespace AND c.relkind = 'r' AND a.attnum > 0 AND NOT a.attisdropped
       AND has_column_privilege('hrdb_app', c.oid, a.attnum, p.priv)
-      AND NOT has_table_privilege('hrdb_app', c.oid, p.priv)) = 51
+      AND NOT has_table_privilege('hrdb_app', c.oid, p.priv)) = CASE WHEN :'pin_has0010' THEN 57 WHEN :'pin_has0009' THEN 56 ELSE 51 END
   AND has_table_privilege('hrdb_app', 'public.hr_pitch', 'DELETE')
   AND NOT has_table_privilege('hrdb_app', 'public.contacts', 'DELETE'));
 
@@ -172,37 +178,37 @@ DECLARE
 BEGIN
   FOR r IN SELECT * FROM (VALUES
   ('N1 C1 member creates a contact for themselves; created_by is the member', 'm_a1',
-     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_a1}, 'T:n', 'T Co', '+91 80000 00101')$q$, 'created_by', 'rows=1 val=<m_a1>'),
+     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_a1}, 'T:n', 'T Co', '8000000101')$q$, 'created_by', 'rows=1 val=<m_a1>'),
   ('N2 C1 the member owns the new contact', 'm_a1',
-     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_a1}, 'T:n', 'T Co', '+91 80000 00102')$q$, 'owner_id', 'rows=1 val=<m_a1>'),
+     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_a1}, 'T:n', 'T Co', '8000000102')$q$, 'owner_id', 'rows=1 val=<m_a1>'),
   ('N3 C1 member cannot create for a teammate', 'm_a1',
-     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_a2}, 'T:n', 'T Co', '+91 80000 00103')$q$, NULL, '42501'),
+     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_a2}, 'T:n', 'T Co', '8000000103')$q$, NULL, '42501'),
   ('N4 C1 member cannot create for another team''s member', 'm_a1',
-     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_b1}, 'T:n', 'T Co', '+91 80000 00104')$q$, NULL, '42501'),
+     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_b1}, 'T:n', 'T Co', '8000000104')$q$, NULL, '42501'),
   ('N5 C1 member cannot create for their ED', 'm_a1',
-     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({ed_a}, 'T:n', 'T Co', '+91 80000 00105')$q$, NULL, '42501'),
+     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({ed_a}, 'T:n', 'T Co', '8000000105')$q$, NULL, '42501'),
   ('N6 C1 member cannot create for the admin', 'm_a1',
-     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({admin}, 'T:n', 'T Co', '+91 80000 00106')$q$, NULL, '42501'),
+     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({admin}, 'T:n', 'T Co', '8000000106')$q$, NULL, '42501'),
   ('N7 C1 inactive member cannot create, even for themselves', 'm_a_off',
-     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_a_off}, 'T:n', 'T Co', '+91 80000 00107')$q$, NULL, '42501'),
+     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_a_off}, 'T:n', 'T Co', '8000000107')$q$, NULL, '42501'),
   ('N8 C1 member cannot forge created_by', 'm_a1',
-     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone, created_by) VALUES ({m_a1}, 'T:n', 'T Co', '+91 80000 00108', {ed_a})$q$, NULL, '42501'),
+     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone, created_by) VALUES ({m_a1}, 'T:n', 'T Co', '8000000108', {ed_a})$q$, NULL, '42501'),
   ('N9 C1 member creating a duplicate phone (any team) is refused by the unique index', 'm_a1',
-     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_a1}, 'T:n', 'T Co', '+91 90000 00051')$q$, NULL, '23505'),
+     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_a1}, 'T:n', 'T Co', '9000000051')$q$, NULL, '23505'),
   ('N10 C1 member still cannot reassign their own contact', 'm_a1',
      $q$UPDATE public.contacts SET owner_id = {m_a2} WHERE id = {c_a1}$q$, NULL, '42501'),
   ('N11 C1 member still cannot pull a colleague''s contact to themselves', 'm_a1',
      $q$UPDATE public.contacts SET owner_id = {m_a1} WHERE id = {c_a2}$q$, NULL, 'rows=0'),
   ('N12 C3 ED cannot create a contact for another ED of their own team', 'ed_a',
-     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ('aaaaaaaa-0000-4000-8000-000000000016', 'T:n', 'T Co', '+91 80000 00112')$q$, NULL, '42501'),
+     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ('aaaaaaaa-0000-4000-8000-000000000016', 'T:n', 'T Co', '8000000112')$q$, NULL, '42501'),
   ('N13 C3 ED cannot reassign to another ED of their own team', 'ed_a',
      $q$UPDATE public.contacts SET owner_id = 'aaaaaaaa-0000-4000-8000-000000000016' WHERE id = {c_a1}$q$, NULL, '42501'),
   ('N14 C3 ED cannot reassign to themselves', 'ed_a',
      $q$UPDATE public.contacts SET owner_id = {ed_a} WHERE id = {c_a1}$q$, NULL, '42501'),
   ('N15 C3 ED cannot create for themselves', 'ed_a',
-     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({ed_a}, 'T:n', 'T Co', '+91 80000 00115')$q$, NULL, '42501'),
+     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({ed_a}, 'T:n', 'T Co', '8000000115')$q$, NULL, '42501'),
   ('N16 C3 ED still creates for an active member of their team', 'ed_a',
-     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_a2}, 'T:n', 'T Co', '+91 80000 00116')$q$, 'created_by', 'rows=1 val=<ed_a>'),
+     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_a2}, 'T:n', 'T Co', '8000000116')$q$, 'created_by', 'rows=1 val=<ed_a>'),
   ('N17 C3 ED still reassigns within the team to an active member', 'ed_a',
      $q$UPDATE public.contacts SET owner_id = {m_a2} WHERE id = {c_a1}$q$, NULL, 'rows=1'),
   ('N18 C3 ED can still edit a contact an ED already owns', 'ed_a',
@@ -210,17 +216,17 @@ BEGIN
   ('N19 C3 ED moves a contact they own to a member of their team', 'ed_a',
      $q$UPDATE public.contacts SET owner_id = {m_a1} WHERE id = {c_eda}$q$, NULL, 'rows=1'),
   ('N20 C3 ED cannot create for another team''s member', 'ed_a',
-     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_b1}, 'T:n', 'T Co', '+91 80000 00120')$q$, NULL, '42501'),
+     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_b1}, 'T:n', 'T Co', '8000000120')$q$, NULL, '42501'),
   ('N21 C3 ED cannot reassign to an inactive member', 'ed_a',
      $q$UPDATE public.contacts SET owner_id = {m_a_off} WHERE id = {c_a1}$q$, NULL, '42501'),
   ('N22 admin unchanged: may assign a contact to an ED', 'admin',
      $q$UPDATE public.contacts SET owner_id = {ed_b} WHERE id = {c_a1}$q$, NULL, 'rows=1'),
   ('N23 admin unchanged: may create a contact for an ED', 'admin',
-     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({ed_a}, 'T:n', 'T Co', '+91 80000 00123')$q$, 'created_by', 'rows=1 val=<admin>'),
+     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({ed_a}, 'T:n', 'T Co', '8000000123')$q$, 'created_by', 'rows=1 val=<admin>'),
   ('N24 admin cannot create for an inactive member', 'admin',
-     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_a_off}, 'T:n', 'T Co', '+91 80000 00124')$q$, NULL, '42501'),
+     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_a_off}, 'T:n', 'T Co', '8000000124')$q$, NULL, '42501'),
   ('N25 no identity still cannot create', NULL,
-     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_a1}, 'T:n', 'T Co', '+91 80000 00125')$q$, NULL, '42501')
+     $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_a1}, 'T:n', 'T Co', '8000000125')$q$, NULL, '42501')
   ) v(label, actor, stmt, ret, expected)
   LOOP
     got := pg_temp.attempt(r.actor, r.stmt, r.ret);
@@ -239,7 +245,7 @@ BEGIN
   BEGIN
     PERFORM set_config('app.user_id', m_a1, true);
     INSERT INTO public.contacts (owner_id, hr_name, company, phone)
-    VALUES (m_a1::uuid, 'T:hist', 'T Co', '+91 80000 00199') RETURNING id INTO new_id;
+    VALUES (m_a1::uuid, 'T:hist', 'T Co', '8000000199') RETURNING id INTO new_id;
     SELECT count(*) INTO h_at_create FROM public.status_history WHERE contact_id = new_id;
     UPDATE public.contacts SET status = 'Email sent' WHERE id = new_id;
     SELECT count(*) INTO h_member FROM public.status_history WHERE contact_id = new_id AND changed_by = m_a1::uuid;
@@ -292,7 +298,7 @@ DELETE FROM public.users WHERE id = 'aaaaaaaa-0000-4000-8000-000000000016';
 
 SET LOCAL ROLE hrdb_app;
 SELECT pg_temp.chk('R3 after rollback: 0004 refuses member creation again',
-  pg_temp.attempt('m_a1', $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_a1}, 'T:n', 'T Co', '+91 80000 00131')$q$) = '42501');
+  pg_temp.attempt('m_a1', $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES ({m_a1}, 'T:n', 'T Co', '8000000131')$q$) = '42501');
 SELECT pg_temp.chk('R4 after rollback: 0004 lets an ED take a contact again',
   pg_temp.attempt('ed_a', $q$UPDATE public.contacts SET owner_id = {ed_a} WHERE id = {c_a2}$q$) = 'rows=1');
 \ir lib/write_matrix.sql

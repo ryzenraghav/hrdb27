@@ -17,10 +17,10 @@ DECLARE
   rnd constant text := '9e1f4c1a-6b3d-4c55-8e0f-2a7b1c9d0e11';   -- matches no user
   checks text[] := ARRAY[
     -- identity: '' = none, 'rnd' = an id that is no active user
-    ['L1 no identity: contact insert refused',          '',    $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES (gen_random_uuid(), 'L', 'L', '+91 70000 00001')$q$, '42501'],
-    ['L2 unknown identity: contact insert refused',     'rnd', $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES (gen_random_uuid(), 'L', 'L', '+91 70000 00001')$q$, '42501'],
+    ['L1 no identity: contact insert refused',          '',    $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES (gen_random_uuid(), 'L', 'L', '7000000001')$q$, '42501'],
+    ['L2 unknown identity: contact insert refused',     'rnd', $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone) VALUES (gen_random_uuid(), 'L', 'L', '7000000001')$q$, '42501'],
     ['L3 no identity: contact update matches nothing',  '',    $q$UPDATE public.contacts SET notes = 'x'$q$, 'rows=0'],
-    ['L4 created_by is not writable',                   'rnd', $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone, created_by) VALUES (gen_random_uuid(), 'L', 'L', '+91 70000 00001', gen_random_uuid())$q$, '42501'],
+    ['L4 created_by is not writable',                   'rnd', $q$INSERT INTO public.contacts (owner_id, hr_name, company, phone, created_by) VALUES (gen_random_uuid(), 'L', 'L', '7000000001', gen_random_uuid())$q$, '42501'],
     ['L5 contacts cannot be deleted',                   'rnd', $q$DELETE FROM public.contacts$q$, '42501'],
     ['L6 history insert refused',                       'rnd', $q$INSERT INTO public.status_history (contact_id, new_status) VALUES (gen_random_uuid(), 'Email sent')$q$, '42501'],
     ['L7 history update refused',                       'rnd', $q$UPDATE public.status_history SET note = 'x'$q$, '42501'],

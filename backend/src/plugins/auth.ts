@@ -37,6 +37,12 @@ export function sessionTokenOf(request: FastifyRequest): string | undefined {
   return requestTokens.get(request);
 }
 
+/** SHA-256 of the request's session token (what the database knows the session by), or undefined. */
+export function sessionTokenHashOf(request: FastifyRequest): Buffer | undefined {
+  const token = requestTokens.get(request);
+  return token === undefined ? undefined : hashSessionToken(token);
+}
+
 export class ForbiddenOriginError extends HttpError {
   constructor() {
     super(403, 'origin_not_allowed', 'Request origin is not allowed');

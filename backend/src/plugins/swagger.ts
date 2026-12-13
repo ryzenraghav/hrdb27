@@ -21,8 +21,9 @@ export const API_TAGS = [
   { name: 'users', description: 'Users. Member: self; ED: their team; admin: all. Only admins write.' },
   { name: 'teams', description: 'Teams. Member and ED: their own team; admin: all. Only admins write.' },
   { name: 'pitch', description: 'HR pitch sections. Everyone reads; EDs and admins write.' },
-  { name: 'uploads', description: 'Upload records (record only; no file import). Create and read only.' },
+  { name: 'uploads', description: 'Upload records. Create and read only; CSV imports are under contacts.' },
   { name: 'dashboard', description: 'Role-scoped contact statistics.' },
+  { name: 'audit', description: 'The administrative audit log. Admins only; append-only.' },
 ] as const;
 
 const DESCRIPTION = `HR contact database for FORESE, SVCE.
@@ -74,13 +75,13 @@ export const ROUTE_ERRORS: Readonly<Record<string, Readonly<Record<number, strin
   'POST /auth/logout': { 403: '`origin_not_allowed`, or `csrf_failed` when a valid session is presented without its CSRF token' },
   'POST /auth/logout-all': { 401: '`unauthenticated`: no valid session', 403: '`origin_not_allowed` or `csrf_failed`' },
   'POST /api/contacts': {
-    403: '`owner_not_allowed` (a member named another owner, C1), or `forbidden` (refused by the database)',
-    409: '`duplicate_contact` (same phone or email, C7)',
-    422: '`owner_required`, `invalid_owner` (C3 owner rules), or a database value rule (`invalid_value`, `value_too_long`, `invalid_reference`)',
+    403: '`owner_not_allowed` (a member named another owner, C1), `blacklist_admin_only` (Q-3: only an admin creates a Blacklisted contact), or `forbidden` (refused by the database)',
+    409: '`duplicate_contact` (same phone or email, C7; phones are compared in their canonical 10-digit form)',
+    422: '`owner_required`, `invalid_owner` (C3 owner rules), or a database value rule (`invalid_value`, `invalid_phone`, `value_too_long`, `invalid_reference`)',
   },
   'PATCH /api/contacts/:id': {
-    403: '`field_not_editable` (C2: a member changed a field reserved to EDs and admins), or `forbidden`',
-    409: '`duplicate_contact`',
+    403: '`field_not_editable` (C2: a member changed a field reserved to EDs and admins), `blacklist_admin_only` (Q-3: only an admin sets or clears Blacklisted), or `forbidden`',
+    409: '`version_conflict` (the contact changed since the client read `version`: reload, then edit again; nothing was saved), or `duplicate_contact`',
     422: '`nothing_to_change`, or a database value rule',
   },
   'POST /api/contacts/:id/reassign': {
@@ -116,6 +117,44 @@ export const ROUTE_ERRORS: Readonly<Record<string, Readonly<Record<number, strin
   'POST /api/hr-pitch': { 403: '`forbidden` (EDs and admins only)', 409: '`pitch_section_exists`' },
   'PATCH /api/hr-pitch/:id': { 403: '`forbidden` (EDs and admins only)', 409: '`pitch_section_exists`' },
   'DELETE /api/hr-pitch/:id': { 403: '`forbidden` (EDs and admins only)' },
+  'GET /api/contacts/deleted': { 403: '`forbidden` (admins only)' },
+  'POST /api/contacts/:id/delete': {
+    403: '`forbidden` (members cannot delete)',
+    409: '`version_conflict` (reload, then delete again), `blacklisted_not_deletable` (Q-4)',
+    422: '`invalid_value` (the database refused the reason)',
+  },
+  'POST /api/contacts/:id/restore': {
+    403: '`forbidden` (admins only)',
+    409: '`restore_conflict` (an active contact has the same phone or email; the contact stays deleted)',
+  },
+  'POST /api/contacts/transfers/preview': {
+    403: '`forbidden` (members cannot transfer; a handover is admin only)',
+    404: '`contacts_not_found` (a selected contact is missing, deleted or outside your team), `not_found` (the previous owner)',
+    422: '`invalid_owner` (C3), `already_owner`, `same_owner`, `nothing_to_transfer`, `too_many_contacts`',
+  },
+  'POST /api/contacts/transfers': {
+    403: '`forbidden`, `cannot_demote_self`, or a refusal from deactivating the previous owner',
+    404: '`contacts_not_found`, `not_found`',
+    409: '`transfer_stale` (something changed since the preview; nothing moved), `ed_locked`, `admin_replacement_required` (deactivating a team ED or an admin)',
+    422: '`invalid_owner`, `already_owner`, `same_owner`, `nothing_to_transfer`, `too_many_contacts`, `reason_required` (Q-13)',
+  },
+  'POST /api/contacts/export': {
+    403: '`forbidden` (members cannot export), `export_scope` (an ED exports only their own team)',
+    404: '`not_found` (the team)',
+    422: '`team_required`, `export_too_large`',
+  },
+  'POST /api/contacts/import/preview': {
+    403: '`forbidden`, `recipient_not_allowed` (a member imports only for themselves)',
+    422: '`recipient_required`, `invalid_recipient`, `malformed_csv`, `too_many_rows` (5,000), `too_many_columns`, `field_too_long`, `empty_file`, `no_rows`, `duplicate_column`, `missing_columns`',
+    429: '`rate_limited` (Q-27)',
+  },
+  'POST /api/contacts/import': {
+    403: '`forbidden`, `recipient_not_allowed`',
+    409: '`import_changed` (the file or recipient changed since the preview), `import_key_used`',
+    422: 'as for the preview',
+    429: '`rate_limited` (Q-27)',
+  },
+  'GET /api/audit-log': { 403: '`forbidden` (admins only)' },
   'POST /api/uploads': {
     403: '`forbidden` (EDs and admins only)',
     422: '`invalid_recipient` (an active member of the ED\'s own team; for admins an active member or ED)',

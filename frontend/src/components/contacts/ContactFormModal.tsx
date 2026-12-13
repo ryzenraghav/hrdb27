@@ -1,10 +1,11 @@
 import { useEffect, useState, type FormEvent } from 'react'
-import { createContact, updateContact } from '../../api/contacts'
+import { createContact, getContact, isVersionConflict, newestContact, updateContact } from '../../api/contacts'
 import { isApiError } from '../../api/http'
 import { useCurrentUser } from '../../context/AuthContext'
 import { INTERVIEW_MODES, TRANSPORTS, type InterviewMode, type Transport } from '../../lib/constants'
 import { displayName } from '../../lib/format'
 import { editableContactFields } from '../../lib/permissions'
+import { normalizeIndianPhone, PHONE_MESSAGES } from '../../lib/phone'
 import type { Contact, ContactCreateInput, ContactField, ContactPatch, User } from '../../lib/types'
 import { Button } from '../ui/Button'
 import { Field, Input, Select, Textarea } from '../ui/Field'
@@ -65,9 +66,16 @@ function toBody(v: FormValues) {
   } satisfies ContactCreateInput
 }
 
+/** The phone in its canonical form, or the text as typed when it is not a valid number. */
+function canonicalPhone(typed: string): string {
+  const r = normalizeIndianPhone(typed)
+  return r.ok ? r.value : typed.trim()
+}
+
 /** Only the fields this role may change that actually changed (the backend rejects other fields). */
 function changedFields(before: Contact, values: FormValues, editable: readonly ContactField[]): ContactPatch {
-  const after = toBody(values)
+  // A respelling of the same number ("+91 98765 43210" for 9876543210) is not a change.
+  const after = { ...toBody(values), phone: canonicalPhone(values.phone) }
   const patch: Record<string, unknown> = {}
   for (const key of Object.keys(after) as (keyof typeof after)[]) {
     if (editable.includes(key) && after[key] !== before[key]) patch[key] = after[key]
@@ -86,7 +94,10 @@ interface Props {
 }
 
 /** Add / edit contact form in a popup (POST /api/contacts, PATCH /api/contacts/:id). */
-export function ContactFormModal({ open, onClose, onSaved, contact, owners, defaultOwnerId }: Props) {
+export function ContactFormModal({ open, onClose, onSaved, contact: given, owners, defaultOwnerId }: Props) {
+  // After a 409 the form shows (and edits) the reloaded contact, even if the page still holds the old one.
+  const [reloaded, setReloaded] = useState<Contact | null>(null)
+  const contact = newestContact(given, reloaded)
   const me = useCurrentUser()
   const [values, setValues] = useState<FormValues>(EMPTY)
   // The owner the user picked in this session of the form; null = use the page's suggestion.
@@ -124,6 +135,14 @@ export function ContactFormModal({ open, onClose, onSaved, contact, owners, defa
       setErrors({ ownerId: 'Choose who owns this contact.' })
       return
     }
+    // D-1: the same rule as the backend, for an early message (the backend checks again).
+    if (!locked('phone')) {
+      const phone = normalizeIndianPhone(values.phone)
+      if (!phone.ok) {
+        setErrors({ phone: PHONE_MESSAGES[phone.reason] })
+        return
+      }
+    }
     let saved: Contact
     setSaving(true)
     try {
@@ -133,15 +152,26 @@ export function ContactFormModal({ open, onClose, onSaved, contact, owners, defa
           onClose()
           return
         }
-        saved = await updateContact(contact.id, patch)
+        saved = await updateContact(contact.id, contact.version, patch)
       } else {
-        saved = await createContact({ ...toBody(values), ...(needsOwner ? { ownerId } : {}) })
+        saved = await createContact({ ...toBody(values), phone: canonicalPhone(values.phone), ...(needsOwner ? { ownerId } : {}) })
       }
       toast.success(editing ? 'Contact updated' : 'Contact added')
       onSaved(saved)
       onClose()
     } catch (err) {
-      if (isApiError(err) && err.fieldErrors) setErrors(err.fieldErrors)
+      if (editing && isVersionConflict(err)) {
+        // D-3: someone saved this contact after the form opened. Nothing was saved; show the latest
+        // version (the form refills from it) so the user can make their change again.
+        try {
+          const latest = await getContact(contact.id)
+          setReloaded(latest)
+          onSaved(latest)
+          toast.error('Someone else changed this contact. The form now shows the latest version; make your change again.')
+        } catch (reload) {
+          toast.error((reload as Error).message)
+        }
+      } else if (isApiError(err) && err.fieldErrors) setErrors(err.fieldErrors)
       else toast.error((err as Error).message)
     } finally {
       setSaving(false)
@@ -173,7 +203,7 @@ export function ContactFormModal({ open, onClose, onSaved, contact, owners, defa
         <Field label="Company" htmlFor="company" required error={errors.company} hint={locked('company') ? 'Only your ED or an admin can change this.' : undefined}>
           <Input id="company" value={values.company} onChange={(e) => set('company', e.target.value)} invalid={!!errors.company} disabled={locked('company')} maxLength={200} />
         </Field>
-        <Field label="Phone" htmlFor="phone" required error={errors.phone} hint={locked('phone') ? 'Only your ED or an admin can change this.' : 'Digits, spaces, +, -, ( ) and dots.'}>
+        <Field label="Phone" htmlFor="phone" required error={errors.phone} hint={locked('phone') ? 'Only your ED or an admin can change this.' : 'A 10-digit Indian number; +91 or a leading 0 is fine.'}>
           <Input id="phone" type="tel" inputMode="tel" value={values.phone} onChange={(e) => set('phone', e.target.value)} invalid={!!errors.phone} disabled={locked('phone')} maxLength={30} />
         </Field>
         <Field label="Email" htmlFor="email" error={errors.email} hint={locked('email') ? 'Only your ED or an admin can change this.' : undefined}>

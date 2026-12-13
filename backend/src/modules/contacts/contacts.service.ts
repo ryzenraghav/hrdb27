@@ -5,10 +5,11 @@ import {
   assertCan,
   assertContactOwner,
   assertEditableContactFields,
+  assertStatusChangeAllowed,
   type ContactField,
 } from '../../authz/policy.js';
 import type { TxClient } from '../../db/transaction.js';
-import { NotFoundError, UnprocessableError } from '../../lib/httpErrors.js';
+import { ConflictError, NotFoundError, UnprocessableError } from '../../lib/httpErrors.js';
 import { pageMeta, type PageMeta } from '../../lib/listing.js';
 import { buildContactListQuery, ENRICHED_COLUMNS, ENRICHED_JOINS } from './contacts.query.js';
 import { contactPatchBodyFor, type ContactCreateInput, type ContactListInput, type ContactPatchInput, type ContactStatus } from './contacts.schemas.js';
@@ -42,6 +43,8 @@ export interface Contact {
   creator: HistoryActor;
   createdAt: string;
   updatedAt: string;
+  /** Incremented by the database on every update (migration 0008); PATCH must send it back. */
+  version: number;
 }
 
 export interface ContactPage {
@@ -72,7 +75,7 @@ interface ContactRow {
   interview_mode: string | null; hr_count: number; transport: string | null; internship: boolean;
   address: string | null; status: ContactStatus; follow_up_date: string | null; notes: string | null;
   created_by: string | null; creator_visible: boolean; creator_name: string | null; creator_email: string | null;
-  creator_role: Role | null; created_at: Date; updated_at: Date;
+  creator_role: Role | null; created_at: Date; updated_at: Date; version: number;
 }
 
 /** Builds the response from a row read AS THE CALLER: ids appear only for users RLS let them read. */
@@ -94,6 +97,7 @@ function toContact(actor: Actor, r: ContactRow): Contact {
     createdBy: creator.kind === 'you' || creator.kind === 'user' ? creator.id : null,
     creator,
     createdAt: r.created_at.toISOString(), updatedAt: r.updated_at.toISOString(),
+    version: r.version,
   };
 }
 
@@ -135,6 +139,8 @@ export async function getContact(tx: TxClient, actor: Actor, id: string): Promis
 
 export async function createContact(tx: TxClient, actor: Actor, input: ContactCreateInput): Promise<Contact> {
   assertCan(actor, 'contact.create');
+  // Q-3: only an admin may create a contact that is already Blacklisted.
+  assertStatusChangeAllowed(actor, null, input.status);
   let ownerId: string;
   if (actor.role === 'member') {
     // C1: a member's contact is always their own; naming anyone else is refused, not rewritten.
@@ -157,22 +163,43 @@ export async function createContact(tx: TxClient, actor: Actor, input: ContactCr
   return getContact(tx, actor, rows[0]!.id);
 }
 
+/** 409 for an edit based on a version that is no longer current (D-3). */
+export const VERSION_CONFLICT_MESSAGE =
+  'This contact was changed by someone else after you opened it. Reload it to see the latest version, then make your change again.';
+
+/**
+ * D-3: optimistic concurrency. The client sends the version it read; the row is locked, and if the
+ * version moved on (another edit, a reassignment), nothing is written and the answer is 409
+ * version_conflict, so the latest saved data is kept and the client reloads. The UPDATE repeats the
+ * version condition, and the database increments the version itself (trg_contacts_version).
+ */
 export async function updateContact(tx: TxClient, actor: Actor, id: string, patch: ContactPatchInput): Promise<Contact> {
   assertCan(actor, 'contact.update');
   const contactId = requireRecordId(id, 'Contact');
-  const fields = Object.keys(patch).filter((k) => (patch as Record<string, unknown>)[k] !== undefined);
+  const { version: expectedVersion, ...changes } = patch;
+  const fields = Object.keys(changes).filter((k) => (changes as Record<string, unknown>)[k] !== undefined);
   // C2, enforced here as well as in the schema: a member may change only the permitted fields.
   assertEditableContactFields(actor, fields);
   // ...and the role's own strict schema, so a member's change is validated by the member schema.
   contactPatchBodyFor(actor.role).parse(patch);
-  const { columns, values } = columnsAndValues(patch);
+  const { columns, values } = columnsAndValues(changes);
   if (columns.length === 0) throw new UnprocessableError('nothing_to_change', 'No field to change');
-  const sets = columns.map((c, i) => `${c} = $${i + 2}`).join(', ');
-  const { rows } = await tx.query<{ id: string }>(
-    `UPDATE public.contacts AS c SET ${sets} WHERE c.id = $1 RETURNING c.id::text AS id`,
-    [contactId, ...values],
+  // Lock the row as the caller (RLS applies: a contact they cannot see or edit is 404).
+  const current = await tx.query<{ status: ContactStatus; version: number }>(
+    'SELECT c.status::text AS status, c.version FROM public.contacts c WHERE c.id = $1 FOR UPDATE',
+    [contactId],
   );
-  if (rows[0] === undefined) throw new NotFoundError('not_found', 'Contact not found');
+  const row = current.rows[0];
+  if (row === undefined) throw new NotFoundError('not_found', 'Contact not found');
+  if (row.version !== expectedVersion) throw new ConflictError('version_conflict', VERSION_CONFLICT_MESSAGE);
+  // Q-3: only an admin sets or clears Blacklisted (decided on the locked, current status).
+  assertStatusChangeAllowed(actor, row.status, changes.status);
+  const sets = columns.map((c, i) => `${c} = $${i + 3}`).join(', ');
+  const { rows } = await tx.query<{ id: string }>(
+    `UPDATE public.contacts AS c SET ${sets} WHERE c.id = $1 AND c.version = $2 RETURNING c.id::text AS id`,
+    [contactId, expectedVersion, ...values],
+  );
+  if (rows[0] === undefined) throw new ConflictError('version_conflict', VERSION_CONFLICT_MESSAGE);
   return getContact(tx, actor, rows[0].id);
 }
 

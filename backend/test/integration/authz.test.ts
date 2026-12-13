@@ -80,13 +80,24 @@ describe('actor loading and refusals in the real database (rolled back)', () => 
  * Migration state of hrdb27 (read-only, as hrdb_app; catalogs only). Each of 0005 and 0006 must be
  * exactly one reviewed version, wholly present or wholly absent, never partial or edited; and the
  * level must be the one this run expects:
+ *   HRDB_EXPECTED_MIGRATION=0010  (0005-0010 applied: a throwaway copy; 0007-0010 are NOT applied to hrdb27)
+ *   HRDB_EXPECTED_MIGRATION=0009  (0005-0009 applied: a throwaway copy; 0007-0009 are NOT applied to hrdb27)
+ *   HRDB_EXPECTED_MIGRATION=0008  (0005-0008 applied: a throwaway copy; 0007 and 0008 are NOT applied to hrdb27)
  *   HRDB_EXPECTED_MIGRATION=0007  (0005, 0006 and 0007 applied: a throwaway copy; 0007 is NOT applied to hrdb27)
  *   HRDB_EXPECTED_MIGRATION=0006  (default: hrdb27's recorded state, both applied on 2026-12-11)
  *   HRDB_EXPECTED_MIGRATION=0005  (0005 applied, 0006 not)
  *   HRDB_EXPECTED_MIGRATION=0004  (neither applied: a copy from before 2026-12-11)
  * Pinned values: db/plans/20261211_apply_0005_0006.md section 4 (policy text is read under
  * search_path pg_catalog, pg_temp, as the migrations read it); 0007's were read from a throwaway
- * copy on 2026-12-12 (db/plans/20261212_initial_user_seed.md).
+ * copy on 2026-12-12 (db/plans/20261212_initial_user_seed.md); 0008's from a throwaway copy on
+ * 2026-12-13 (db/plans/20261213_stage3_backend_correctness.md); 0009's from a throwaway copy on
+ * 2026-12-13 (db/plans/20261213_stage4_missing_features.md); 0010's from a throwaway copy on
+ * 2026-12-13 (db/plans/20261213_stage6_critical_fixes.md).
+ *
+ * NOTE: from Stage 3 the backend itself needs 0008 (it reads contacts.version), so the contact
+ * routes only work against a database at level 0008. From Stage 4 the deletion, restore, audit
+ * and import routes also need 0009; the rest of the API still works at 0008. From Stage 6 a
+ * handover and an import commit also need 0010.
  */
 const PINS = {
   guard0004: 'e71af3f5fde463a2b2ebe74716a2eb2b',
@@ -100,11 +111,31 @@ const PINS = {
   admins0007: '3ef48e8b42d81d3626bd8fc3d3a97cb7',
   comment0007: 'HRDB migration 0007: at commit, users must be empty or have exactly two active admins.',
   triggers0007: '61eb8c8ac83f4d6d635d0d1f9ee3ea5a',
+  blacklist0008: '821b1a4ac87e4882f0b023292fdccffa',
+  bump0008: 'cfdb37a704c09d8c785c0c541c1ae176',
+  blacklistComment0008: 'HRDB migration 0008: only an active admin may insert a Blacklisted contact or change a status to or from Blacklisted (Q-3).',
+  bumpComment0008: 'HRDB migration 0008: every update of a contact increments contacts.version (optimistic concurrency).',
+  triggers0008: '85544c6361742d84fdb7e76f9a39173c',
+  checks0008: "contacts_phone_canonical:CHECK (((phone)::text ~ '^[1-9][0-9]{9}$'::text)):true | contacts_version_positive:CHECK ((version >= 1)):true",
+  version0008: 'integer notnull=true default=1',
+  functions0009: 'audit_admin_change=7e5eb4c16c90c6dd51e77809e793f4f0,audit_contact_deletion=ff80973dd8938507679876efdfdabb4a,audit_log_append_only=278e80f9ed335ceb98fe07567bfa5d96,audit_log_stamp=1fd4d9069946c675162989e23e9d8d1b,contact_restore=e04ce188952292881f8da4bc3094c6e7,contact_soft_delete=bd77320abe9376dcb46358f09398f808,contacts_deleted_list=3c4bb503349d98d849cde3ff0f8a0c26',
+  triggers0009: 'ddc1fe6de648f2f22fba8cb61863320c',
+  policies0009: '40ec4eda465e3cd96386ba000202f7bf',
+  checks0009: '3ae4cbb551e601ddf93641806b389faf',
+  indexes0009: '6bb7ad993c1f7810d911296af9c1b885',
+  functions0010: 'contacts_handover_deleted=911d19c83a6ebccfebbee7ca3513f460:true:search_path=pg_catalog, pg_temp,contacts_owner_active_guard=e4dcadeb03af7b885b114e961c3173cf:true:search_path=pg_catalog, pg_temp,users_admin_actor_guard=4cdf757a7b7744ceda3ed181da999348:true:search_path=pg_catalog, pg_temp',
+  triggers0010: 'edbd0206b4830f9f5e96af269cb6574f',
+  checks0010: 'fdec8a64f63646d1b3a03629af54ebc8',
+  column0010: 'text notnull=false',
 } as const;
 
 interface StateRow {
   guard_src: string; guard_comment: string; insert_policy: string; revoke_src: string; revoke_comment: string; revoke_trigger: string;
   admins_src: string; admins_comment: string; admins_triggers: string;
+  c8_blacklist: string; c8_bump: string; c8_blacklist_comment: string; c8_bump_comment: string; c8_triggers: string;
+  c8_checks: string; c8_version: string;
+  c9_functions: string; c9_triggers: string; c9_policies: string; c9_checks: string; c9_indexes: string; c9_table: boolean;
+  c10_functions: string; c10_triggers: string; c10_checks: string; c10_column: string;
 }
 
 async function readMigrationState(): Promise<StateRow> {
@@ -125,7 +156,44 @@ async function readMigrationState(): Promise<StateRow> {
              coalesce((SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.enforce_two_active_admins()')), '') AS admins_src,
              coalesce(obj_description(to_regprocedure('public.enforce_two_active_admins()'), 'pg_proc'), '') AS admins_comment,
              coalesce((SELECT md5(string_agg(pg_get_triggerdef(oid) || ' [' || tgenabled::text || ']', E'\n' ORDER BY tgname))
-                         FROM pg_trigger WHERE tgname LIKE 'trg_users_two_active_admins%'), '') AS admins_triggers`);
+                         FROM pg_trigger WHERE tgname LIKE 'trg_users_two_active_admins%'), '') AS admins_triggers,
+             coalesce((SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.contacts_blacklist_guard()')), '') AS c8_blacklist,
+             coalesce((SELECT md5(prosrc) FROM pg_proc WHERE oid = to_regprocedure('public.contacts_bump_version()')), '') AS c8_bump,
+             coalesce(obj_description(to_regprocedure('public.contacts_blacklist_guard()'), 'pg_proc'), '') AS c8_blacklist_comment,
+             coalesce(obj_description(to_regprocedure('public.contacts_bump_version()'), 'pg_proc'), '') AS c8_bump_comment,
+             coalesce((SELECT md5(string_agg(pg_get_triggerdef(oid) || ' [' || tgenabled::text || ']', E'\n' ORDER BY tgname))
+                         FROM pg_trigger WHERE tgname IN ('trg_contacts_blacklist_guard', 'trg_contacts_version')), '') AS c8_triggers,
+             coalesce((SELECT string_agg(conname || ':' || pg_get_constraintdef(oid) || ':' || convalidated, ' | ' ORDER BY conname)
+                         FROM pg_constraint WHERE conname IN ('contacts_phone_canonical', 'contacts_version_positive')), '') AS c8_checks,
+             coalesce((SELECT format_type(a.atttypid, a.atttypmod) || ' notnull=' || a.attnotnull || ' default=' || pg_get_expr(d.adbin, d.adrelid)
+                         FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+                        WHERE a.attrelid = 'public.contacts'::regclass AND a.attname = 'version' AND NOT a.attisdropped), '') AS c8_version,
+             coalesce((SELECT string_agg(proname || '=' || md5(prosrc), ',' ORDER BY proname) FROM pg_proc
+                        WHERE pronamespace = 'public'::regnamespace AND proname IN ('audit_log_stamp', 'audit_log_append_only',
+                          'audit_admin_change', 'audit_contact_deletion', 'contact_soft_delete', 'contact_restore', 'contacts_deleted_list')), '') AS c9_functions,
+             coalesce((SELECT md5(string_agg(pg_get_triggerdef(oid) || ' [' || tgenabled::text || ']', E'\n' ORDER BY tgname)) FROM pg_trigger
+                        WHERE tgname IN ('trg_audit_log_stamp', 'trg_audit_log_append_only', 'trg_audit_log_no_truncate', 'trg_users_audit',
+                          'trg_teams_audit', 'trg_hr_pitch_audit', 'trg_contacts_deletion_audit')), '') AS c9_triggers,
+             coalesce((SELECT md5(string_agg(policyname || '|' || cmd || '|' || coalesce(qual, '') || '|' || coalesce(with_check, ''), E'\n' ORDER BY policyname))
+                         FROM pg_policies WHERE policyname IN ('contacts_select_policy', 'contacts_update_policy', 'uploads_insert_policy',
+                           'audit_log_select_policy', 'audit_log_insert_policy')), '') AS c9_policies,
+             coalesce((SELECT md5(string_agg(conname || ':' || pg_get_constraintdef(oid), E'\n' ORDER BY conname)) FROM pg_constraint
+                        WHERE conname IN ('audit_log_attribution', 'audit_log_system_actor_text', 'audit_log_action_format', 'audit_log_entity_type',
+                          'audit_log_json_objects', 'audit_log_size', 'contacts_deletion_reason', 'contacts_deleted_by_fk', 'uploads_import_key_key')), '') AS c9_checks,
+             coalesce((SELECT md5(string_agg(indexdef, E'\n' ORDER BY indexname)) FROM pg_indexes WHERE schemaname = 'public'
+                        AND indexname IN ('contacts_unique_phone', 'contacts_unique_email', 'audit_log_occurred_idx', 'audit_log_entity_idx',
+                          'audit_log_actor_idx', 'audit_log_pkey', 'uploads_import_key_key')), '') AS c9_indexes,
+             to_regclass('public.audit_log') IS NOT NULL AS c9_table,
+             coalesce((SELECT string_agg(proname || '=' || md5(prosrc) || ':' || prosecdef || ':' || array_to_string(proconfig, ';'), ',' ORDER BY proname)
+                         FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+                          AND proname IN ('users_admin_actor_guard', 'contacts_owner_active_guard', 'contacts_handover_deleted')), '') AS c10_functions,
+             coalesce((SELECT md5(string_agg(pg_get_triggerdef(oid) || ' [' || tgenabled::text || ']', E'\n' ORDER BY tgname)) FROM pg_trigger
+                        WHERE tgname IN ('trg_users_admin_actor_ins', 'trg_users_admin_actor_upd', 'trg_contacts_owner_active')), '') AS c10_triggers,
+             coalesce((SELECT md5(string_agg(conname || ':' || pg_get_constraintdef(oid) || ':' || convalidated, E'\n' ORDER BY conname)) FROM pg_constraint
+                        WHERE conname IN ('uploads_import_fingerprint_format', 'uploads_import_fingerprint_needs_key',
+                          'uploads_import_fingerprint_required')), '') AS c10_checks,
+             coalesce((SELECT format_type(a.atttypid, a.atttypmod) || ' notnull=' || a.attnotnull FROM pg_attribute a
+                        WHERE a.attrelid = 'public.uploads'::regclass AND a.attname = 'import_fingerprint' AND NOT a.attisdropped), '') AS c10_column`);
     return rows[0]!;
   } finally {
     await client.query('ROLLBACK').catch(() => undefined);
@@ -154,14 +222,42 @@ function adminRuleVersion(s: StateRow): string {
   return `partial or not the reviewed version (function ${s.admins_src || 'missing'}, triggers ${s.admins_triggers || 'missing'})`;
 }
 
+/** 'absent' | '0008' for contact integrity (canonical phones, admin-only Blacklisted, versions). */
+function contactIntegrityVersion(s: StateRow): string {
+  const parts = [s.c8_blacklist, s.c8_bump, s.c8_blacklist_comment, s.c8_bump_comment, s.c8_triggers, s.c8_checks, s.c8_version];
+  if (parts.every((p) => p === '')) return 'absent';
+  if (s.c8_blacklist === PINS.blacklist0008 && s.c8_bump === PINS.bump0008 && s.c8_blacklist_comment === PINS.blacklistComment0008
+      && s.c8_bump_comment === PINS.bumpComment0008 && s.c8_triggers === PINS.triggers0008 && s.c8_checks === PINS.checks0008
+      && s.c8_version === PINS.version0008) return '0008';
+  return `partial or not the reviewed version (guard ${s.c8_blacklist || 'missing'}, version column ${s.c8_version || 'missing'}, checks ${s.c8_checks || 'missing'})`;
+}
+
+/** 'absent' | '0009' for the audit log, soft deletion and import records, or what is wrong. */
+function auditLifecycleVersion(s: StateRow): string {
+  if (!s.c9_table && s.c9_functions === '' && s.c9_triggers === '' && s.c9_checks === '') return 'absent';
+  if (s.c9_table && s.c9_functions === PINS.functions0009 && s.c9_triggers === PINS.triggers0009 && s.c9_policies === PINS.policies0009
+      && s.c9_checks === PINS.checks0009 && s.c9_indexes === PINS.indexes0009) return '0009';
+  return `partial or not the reviewed version (functions ${s.c9_functions ? 'differ' : 'missing'}, triggers ${s.c9_triggers || 'missing'}, policies ${s.c9_policies}, checks ${s.c9_checks || 'missing'}, indexes ${s.c9_indexes})`;
+}
+
+/** 'absent' | '0010' for the concurrency and ownership guards and import fingerprints, or what is wrong. */
+function concurrencyGuardsVersion(s: StateRow): string {
+  if (s.c10_functions === '' && s.c10_triggers === '' && s.c10_checks === '' && s.c10_column === '') return 'absent';
+  if (s.c10_functions === PINS.functions0010 && s.c10_triggers === PINS.triggers0010 && s.c10_checks === PINS.checks0010
+      && s.c10_column === PINS.column0010) return '0010';
+  return `partial or not the reviewed version (functions ${s.c10_functions ? 'differ' : 'missing'}, triggers ${s.c10_triggers || 'missing'}, checks ${s.c10_checks || 'missing'}, column ${s.c10_column || 'missing'})`;
+}
+
 describe('hrdb27 migration state (read-only)', () => {
   const expected = process.env.HRDB_EXPECTED_MIGRATION || '0006'; // unset or empty: hrdb27's recorded state
   const want = {
-    '0004': ['0004', 'absent', 'absent'], '0005': ['0005', 'absent', 'absent'],
-    '0006': ['0005', '0006', 'absent'], '0007': ['0005', '0006', '0007'],
+    '0004': ['0004', 'absent', 'absent', 'absent', 'absent', 'absent'], '0005': ['0005', 'absent', 'absent', 'absent', 'absent', 'absent'],
+    '0006': ['0005', '0006', 'absent', 'absent', 'absent', 'absent'], '0007': ['0005', '0006', '0007', 'absent', 'absent', 'absent'],
+    '0008': ['0005', '0006', '0007', '0008', 'absent', 'absent'], '0009': ['0005', '0006', '0007', '0008', '0009', 'absent'],
+    '0010': ['0005', '0006', '0007', '0008', '0009', '0010'],
   }[expected];
 
-  it('HRDB_EXPECTED_MIGRATION is 0004, 0005, 0006 or 0007', () => {
+  it('HRDB_EXPECTED_MIGRATION is 0004, 0005, 0006, 0007, 0008, 0009 or 0010', () => {
     expect(want, `HRDB_EXPECTED_MIGRATION=${expected}`).toBeDefined();
   });
 
@@ -175,5 +271,17 @@ describe('hrdb27 migration state (read-only)', () => {
 
   it(`the two-active-admins rule is ${want?.[2] === '0007' ? 'exactly the reviewed 0007 version' : 'wholly absent (0007 not applied)'}`, async () => {
     expect(adminRuleVersion(await readMigrationState())).toBe(want?.[2]);
+  });
+
+  it(`contact integrity is ${want?.[3] === '0008' ? 'exactly the reviewed 0008 version' : 'wholly absent (0008 not applied)'}`, async () => {
+    expect(contactIntegrityVersion(await readMigrationState())).toBe(want?.[3]);
+  });
+
+  it(`the audit log and contact lifecycle are ${want?.[4] === '0009' ? 'exactly the reviewed 0009 version' : 'wholly absent (0009 not applied)'}`, async () => {
+    expect(auditLifecycleVersion(await readMigrationState())).toBe(want?.[4]);
+  });
+
+  it(`the concurrency and ownership guards are ${want?.[5] === '0010' ? 'exactly the reviewed 0010 version' : 'wholly absent (0010 not applied)'}`, async () => {
+    expect(concurrencyGuardsVersion(await readMigrationState())).toBe(want?.[5]);
   });
 });

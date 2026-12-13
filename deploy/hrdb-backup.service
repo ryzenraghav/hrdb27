@@ -1,0 +1,8 @@
+[Unit]
+Description=HRDB database backup (pg_dump, read-only)
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=postgres
+ExecStart=/opt/hrdb/deploy/hrdb-backup.sh

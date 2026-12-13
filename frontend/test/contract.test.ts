@@ -14,7 +14,17 @@ import {
   STATUSES,
   TRANSPORTS,
 } from '../src/lib/constants.ts'
-import { can, MEMBER_EDITABLE_CONTACT_FIELDS, STAFF_EDITABLE_CONTACT_FIELDS, type Action } from '../src/lib/permissions.ts'
+import {
+  ADMIN_ONLY_STATUSES,
+  can,
+  canChangeStatus,
+  MEMBER_EDITABLE_CONTACT_FIELDS,
+  STAFF_EDITABLE_CONTACT_FIELDS,
+  statusChoices,
+  type Action,
+} from '../src/lib/permissions.ts'
+import * as frontendPhone from '../src/lib/phone.ts'
+import * as backendPhone from '../../backend/src/lib/phone.ts'
 
 function backend(relative: string): string {
   return readFileSync(new URL(`../../backend/src/${relative}`, import.meta.url), 'utf8')
@@ -28,7 +38,8 @@ function stringsIn(source: string, pattern: RegExp): string[] {
 }
 
 const contactsSchemas = backend('modules/contacts/contacts.schemas.ts')
-const policy = backend('authz/policy.ts')
+// Line comments are dropped: they may contain quotes or semicolons that are not part of a list.
+const policy = backend('authz/policy.ts').replace(/\/\/[^\n]*/g, '')
 
 describe('contact enums', () => {
   test('statuses', () => {
@@ -71,7 +82,7 @@ describe('permissions (authz/policy.ts)', () => {
   const ACTIONS = stringsIn(policy, /export type Action =([\s\S]*?);/) as Action[]
 
   test('the backend action list was read', () => {
-    assert.equal(ACTIONS.length, 13)
+    assert.equal(ACTIONS.length, 20)
   })
 
   for (const role of ROLES) {
@@ -87,6 +98,52 @@ describe('permissions (authz/policy.ts)', () => {
     assert.deepEqual([...MEMBER_EDITABLE_CONTACT_FIELDS], member)
     assert.deepEqual([...STAFF_EDITABLE_CONTACT_FIELDS], [...member, ...staffExtra])
   })
+  test('Q-3: the admin-only statuses equal the backend list, and the UI offers them only to admins', () => {
+    assert.deepEqual([...ADMIN_ONLY_STATUSES], stringsIn(policy, /ADMIN_ONLY_STATUSES = \[([^\]]*)\] as const/))
+    for (const role of ['member', 'ed'] as const) {
+      assert.equal(canChangeStatus(role, 'Email sent', 'Blacklisted'), false)
+      assert.equal(canChangeStatus(role, 'Blacklisted', 'Email sent'), false)
+      assert.equal(canChangeStatus(role, null, 'Blacklisted'), false)
+      assert.equal(canChangeStatus(role, 'Email sent', 'Call postponed'), true)
+      assert.deepEqual(statusChoices(role, 'Blacklisted', STATUSES), ['Blacklisted'])
+      assert.ok(!statusChoices(role, 'Not contacted', STATUSES).includes('Blacklisted'))
+      assert.equal(statusChoices(role, 'Not contacted', STATUSES).length, STATUSES.length - 1)
+    }
+    assert.deepEqual(statusChoices('admin', 'Blacklisted', STATUSES), [...STATUSES])
+  })
+})
+
+describe('phone numbers (Q-7, D-1): the frontend copy behaves exactly like the backend', () => {
+  const inputs = [
+    '9876543210', '98765 43210', '+91 98765 43210', '+919876543210', '(+91) 98765 43210', '91 98765 43210',
+    '098765 43210', '044 2345 6789', '+91 44 2345 6789', '9123456789', '', '   ', '98765 43210 ext 12',
+    '98765/43210', '98765+43210', '+1 415 555 0100', '+98765 43210', '+91 098765 43210', '0091 98765 43210',
+    '98765 4321', '987654321012', '19876543210', '0987654321', '910987654321', '9'.repeat(31), '\u0669\u0668\u0667',
+  ]
+  test('the same result for every input', () => {
+    for (const input of inputs) {
+      assert.deepEqual(frontendPhone.normalizeIndianPhone(input), backendPhone.normalizeIndianPhone(input), JSON.stringify(input))
+    }
+  })
+  test('the same messages, pattern, limit and display format', () => {
+    assert.deepEqual(frontendPhone.PHONE_MESSAGES, backendPhone.PHONE_MESSAGES)
+    assert.equal(frontendPhone.CANONICAL_PHONE.source, backendPhone.CANONICAL_PHONE.source)
+    assert.equal(frontendPhone.MAX_PHONE_INPUT, backendPhone.MAX_PHONE_INPUT)
+    for (const n of ['9876543210', '4423456789', 'x']) assert.equal(frontendPhone.formatIndianPhone(n), backendPhone.formatIndianPhone(n))
+  })
+  test('the shared part of the two files is identical', () => {
+    const shared = (text: string) => text.slice(text.indexOf('export type PhoneResult'), text.includes('// --- Frontend only') ? text.indexOf('// --- Frontend only') : undefined).trim()
+    const fe = readFileSync(new URL('../src/lib/phone.ts', import.meta.url), 'utf8')
+    assert.equal(shared(fe), shared(backend('lib/phone.ts')))
+  })
+  test('the canonical pattern is the one migration 0008 enforces', () => {
+    const migration = readFileSync(new URL('../../db/migrations/20261213_0008_contact_integrity.sql', import.meta.url), 'utf8')
+    assert.match(migration, /CHECK \(phone::text ~ '\^\[1-9\]\[0-9\]\{9\}\$'\)/)
+    assert.equal(frontendPhone.CANONICAL_PHONE.source, '^[1-9][0-9]{9}$')
+  })
+  test('tel: links dial the full international number', () => {
+    assert.equal(frontendPhone.telHref('9876543210'), 'tel:+919876543210')
+  })
 })
 
 describe('routes the API modules call exist in the backend', () => {
@@ -95,6 +152,10 @@ describe('routes the API modules call exist in the backend', () => {
   const used = [
     'GET /api/contacts', 'GET /api/contacts/:id', 'GET /api/contacts/:id/history', 'POST /api/contacts',
     'PATCH /api/contacts/:id', 'POST /api/contacts/:id/reassign',
+    'POST /api/contacts/:id/delete', 'POST /api/contacts/:id/restore', 'GET /api/contacts/deleted',
+    'POST /api/contacts/transfers/preview', 'POST /api/contacts/transfers', 'POST /api/contacts/export',
+    'GET /api/contacts/import/template', 'POST /api/contacts/import/preview', 'POST /api/contacts/import',
+    'GET /api/audit-log',
     'GET /api/users', 'GET /api/users/:id', 'POST /api/users', 'PATCH /api/users/:id', 'POST /api/admin-replacements',
     'GET /api/teams', 'GET /api/teams/:id', 'POST /api/teams', 'PATCH /api/teams/:id',
     'GET /api/hr-pitch', 'POST /api/hr-pitch', 'PATCH /api/hr-pitch/:id', 'DELETE /api/hr-pitch/:id',
@@ -103,5 +164,28 @@ describe('routes the API modules call exist in the backend', () => {
   ]
   test('every route used is registered, and every registered data route is used', () => {
     assert.deepEqual([...registered].sort(), [...used].sort())
+  })
+})
+
+describe('Stage 4 contract', () => {
+  const importSrc = backend('modules/contacts/import.service.ts')
+  test('the import template columns equal the backend IMPORT_COLUMNS', async () => {
+    const { UPLOAD_COLUMNS } = await import('../src/lib/csv.ts')
+    assert.deepEqual([...UPLOAD_COLUMNS], stringsIn(importSrc, /IMPORT_COLUMNS = \[([^\]]*)\] as const/))
+  })
+  test('the import limits equal the backend limits', async () => {
+    const { MAX_IMPORT_CHARS, MAX_IMPORT_ROWS } = await import('../src/lib/csv.ts')
+    const num = (re: RegExp) => Number(re.exec(importSrc)?.[1]?.replaceAll('_', ''))
+    assert.equal(MAX_IMPORT_ROWS, num(/MAX_IMPORT_ROWS = ([\d_]+)/))
+    assert.equal(MAX_IMPORT_CHARS, num(/MAX_IMPORT_CHARS = ([\d_]+)/))
+  })
+  test('only admins read the audit log, restore or hand over; members only import', () => {
+    for (const a of ['audit.read', 'contact.restore', 'contact.handover'] as const) {
+      assert.deepEqual(ROLES.filter((r) => can(r, a)), ['admin'])
+    }
+    for (const a of ['contact.delete', 'contact.transfer', 'contact.export'] as const) {
+      assert.deepEqual(ROLES.filter((r) => can(r, a)), ['ed', 'admin'])
+    }
+    assert.deepEqual(ROLES.filter((r) => can(r, 'contact.import')), ['member', 'ed', 'admin'])
   })
 })

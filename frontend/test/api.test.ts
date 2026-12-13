@@ -4,6 +4,7 @@
 // Run from frontend/:  node --experimental-strip-types --test "test/*.test.ts"
 import assert from 'node:assert/strict'
 import { afterEach, beforeEach, describe, test } from 'node:test'
+import * as audit from '../src/api/audit.ts'
 import * as contacts from '../src/api/contacts.ts'
 import * as dashboard from '../src/api/dashboard.ts'
 import { ApiError, CSRF_HEADER, clearCsrfToken, setCsrfToken } from '../src/api/http.ts'
@@ -79,6 +80,7 @@ const CONTACT: Contact = {
   creator: { kind: 'restricted', id: null, label: 'Team lead or admin' },
   createdAt: '2026-12-01T04:30:00.000Z',
   updatedAt: '2026-12-02T04:30:00.000Z',
+  version: 3,
 }
 
 describe('contacts', () => {
@@ -146,14 +148,24 @@ describe('contacts', () => {
     assert.equal(c.headers['Content-Type'], 'application/json')
   })
 
-  test('updateContact sends only the given fields; null clears a field', async () => {
+  test('updateContact sends the version it read and only the given fields; null clears a field', async () => {
     reply = () => json(200, CONTACT)
-    await contacts.updateContact(ID, { status: 'Call postponed', followUpDate: '2026-12-20', notes: null })
+    await contacts.updateContact(ID, 4, { status: 'Call postponed', followUpDate: '2026-12-20', notes: null })
     const c = last()
     assert.equal(c.method, 'PATCH')
     assert.equal(c.url, `/api/contacts/${ID}`)
-    assert.deepEqual(c.body, { status: 'Call postponed', followUpDate: '2026-12-20', notes: null })
+    assert.deepEqual(c.body, { version: 4, status: 'Call postponed', followUpDate: '2026-12-20', notes: null })
     assert.equal(c.headers[CSRF_HEADER], 'csrf-test')
+  })
+
+  test('a stale version is a 409 version_conflict that isVersionConflict recognises (D-3)', async () => {
+    reply = () => json(409, { error: { code: 'version_conflict', message: 'This contact was changed by someone else after you opened it.' } })
+    const err = await contacts.updateContact(ID, 1, { notes: 'x' }).catch((e: unknown) => e)
+    assert.ok(err instanceof ApiError)
+    assert.equal(contacts.isVersionConflict(err), true)
+    reply = () => json(409, { error: { code: 'duplicate_contact', message: 'A contact with this phone number or email already exists' } })
+    assert.equal(contacts.isVersionConflict(await contacts.updateContact(ID, 1, { phone: '9876543210' }).catch((e: unknown) => e)), false)
+    assert.equal(contacts.isVersionConflict(new Error('version_conflict')), false)
   })
 
   test('reassignContact posts { ownerId } to the reassign action', async () => {
@@ -176,16 +188,37 @@ describe('contacts', () => {
     reply = () => json(409, { error: { code: 'duplicate_contact', message: 'A contact with this phone number or email already exists' } })
     await assert.rejects(contacts.createContact({ hrName: 'A', company: 'B', phone: '98765' }), { code: 'duplicate_contact', status: 409 })
     reply = () => json(403, { error: { code: 'field_not_editable', message: 'Your role cannot change: phone' } })
-    await assert.rejects(contacts.updateContact(ID, { phone: '1' }), { code: 'field_not_editable', status: 403 })
+    await assert.rejects(contacts.updateContact(ID, 1, { phone: '1' }), { code: 'field_not_editable', status: 403 })
   })
 
-  test('there is no delete, bulk reassign, export, import or activity function', () => {
+  test('newestContact keeps the reloaded copy only while it is newer and for the same contact (D-3)', () => {
+    const reloaded = { ...CONTACT, version: 4 }
+    assert.equal(contacts.newestContact(CONTACT, reloaded), reloaded)
+    assert.equal(contacts.newestContact({ ...CONTACT, version: 5 }, reloaded).version, 5)
+    assert.equal(contacts.newestContact({ ...CONTACT, id: 'other' }, reloaded)!.id, 'other')
+    assert.equal(contacts.newestContact(null, reloaded), null)
+    assert.equal(contacts.newestContact(CONTACT, null), CONTACT)
+  })
+
+  test('the contacts module offers exactly these functions (no permanent delete, undo-import or activity feed)', () => {
     assert.deepEqual(Object.keys(contacts).sort(), [
+      'commitImport',
+      'commitTransfer',
       'createContact',
+      'deleteContact',
+      'exportContacts',
       'getContact',
       'getContactHistory',
+      'getImportTemplate',
+      'isVersionConflict',
       'listContacts',
+      'listDeletedContacts',
+      'newImportKey',
+      'newestContact',
+      'previewImport',
+      'previewTransfer',
       'reassignContact',
+      'restoreContact',
       'updateContact',
     ])
   })
@@ -344,5 +377,83 @@ describe('upload records', () => {
 
   test('there is no import, preview or commit function', () => {
     assert.deepEqual(Object.keys(uploads).sort(), ['createUploadRecord', 'getUpload', 'listUploads'])
+  })
+})
+
+describe('Stage 4: deletion, transfers, export, import, audit', () => {
+  const TO = 'b0000000-0000-4000-8000-000000000002'
+  const FROM = 'a0000000-0000-4000-8000-000000000001'
+
+  test('deleteContact posts the version and reason, with CSRF', async () => {
+    reply = () => json(200, { id: ID, deleted: true })
+    assert.deepEqual(await contacts.deleteContact(ID, 3, 'Entered by mistake'), { id: ID, deleted: true })
+    const c = last()
+    assert.equal(c.method, 'POST')
+    assert.equal(c.url, `/api/contacts/${ID}/delete`)
+    assert.deepEqual(c.body, { version: 3, reason: 'Entered by mistake' })
+    assert.equal(c.headers[CSRF_HEADER], 'csrf-test')
+  })
+  test('deleteContact passes the backend refusals through', async () => {
+    reply = () => json(409, { error: { code: 'blacklisted_not_deletable', message: 'A Blacklisted contact cannot be deleted' } })
+    await assert.rejects(contacts.deleteContact(ID, 3, 'Old'), { code: 'blacklisted_not_deletable', status: 409 })
+  })
+  test('restoreContact and listDeletedContacts', async () => {
+    reply = () => json(200, CONTACT)
+    assert.deepEqual(await contacts.restoreContact(ID), CONTACT)
+    assert.equal(last().url, `/api/contacts/${ID}/restore`)
+    assert.equal(last().method, 'POST')
+    reply = () => json(200, { items: [], page: { page: 2, pageSize: 50, total: 0, totalPages: 0 } })
+    await contacts.listDeletedContacts({ page: 2 })
+    assert.equal(pathOf(last()), '/api/contacts/deleted')
+    assert.deepEqual(query(last()), { page: '2' })
+    assert.equal(last().method, 'GET')
+  })
+  test('previewTransfer sends the request unchanged', async () => {
+    reply = () => json(200, { token: 't' })
+    await contacts.previewTransfer({ kind: 'selected', contactIds: [ID], toOwnerId: TO })
+    assert.equal(last().url, '/api/contacts/transfers/preview')
+    assert.deepEqual(last().body, { kind: 'selected', contactIds: [ID], toOwnerId: TO })
+  })
+  test('commitTransfer adds the token, a reason only when given, and deactivateFrom only for a handover', async () => {
+    reply = () => json(200, { transferId: ID, count: 1, toOwnerId: TO, fromDeactivated: false })
+    await contacts.commitTransfer({ kind: 'selected', contactIds: [ID], toOwnerId: TO }, 'tok', { deactivateFrom: true })
+    assert.deepEqual(last().body, { kind: 'selected', contactIds: [ID], toOwnerId: TO, token: 'tok' })
+    await contacts.commitTransfer({ kind: 'handover', fromOwnerId: FROM, toOwnerId: TO }, 'tok', { reason: 'Graduated', deactivateFrom: true })
+    assert.deepEqual(last().body, { kind: 'handover', fromOwnerId: FROM, toOwnerId: TO, token: 'tok', reason: 'Graduated', deactivateFrom: true })
+    assert.equal(last().url, '/api/contacts/transfers')
+  })
+  test('exportContacts and getImportTemplate', async () => {
+    reply = () => json(200, { fileName: 'x.csv', csv: '\uFEFFa\r\n', rowCount: 0 })
+    await contacts.exportContacts({ scope: 'team', teamId: TO })
+    assert.equal(last().url, '/api/contacts/export')
+    assert.deepEqual(last().body, { scope: 'team', teamId: TO })
+    await contacts.getImportTemplate()
+    assert.equal(last().url, '/api/contacts/import/template')
+    assert.equal(last().method, 'GET')
+    assert.equal(last().headers[CSRF_HEADER], undefined)
+  })
+  test('previewImport and commitImport send the file, token and import key', async () => {
+    reply = () => json(200, {})
+    const file = { csv: 'hr_name,phone,company\r\n', fileName: 'a.csv', forMemberId: TO }
+    await contacts.previewImport(file)
+    assert.equal(last().url, '/api/contacts/import/preview')
+    assert.deepEqual(last().body, file)
+    const key = contacts.newImportKey()
+    assert.match(key, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    assert.notEqual(contacts.newImportKey(), key)
+    await contacts.commitImport(file, 'tok', key)
+    assert.equal(last().url, '/api/contacts/import')
+    assert.deepEqual(last().body, { ...file, token: 'tok', importKey: key })
+  })
+  test('a member import leaves forMemberId out', async () => {
+    reply = () => json(200, {})
+    await contacts.previewImport({ csv: 'x', fileName: 'a.csv' })
+    assert.deepEqual(last().body, { csv: 'x', fileName: 'a.csv' })
+  })
+  test('listAuditEvents sends the filters as the query', async () => {
+    reply = () => json(200, { items: [], page: { page: 1, pageSize: 50, total: 0, totalPages: 0 } })
+    await audit.listAuditEvents({ entityType: 'contact', action: 'contact.deleted', from: '2026-12-01', to: undefined })
+    assert.equal(pathOf(last()), '/api/audit-log')
+    assert.deepEqual(query(last()), { entityType: 'contact', action: 'contact.deleted', from: '2026-12-01' })
   })
 })

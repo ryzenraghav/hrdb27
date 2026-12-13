@@ -17,7 +17,8 @@ SET LOCAL hrdb_test.assert_count = '0';
 
 DO $$
 BEGIN
-  IF (SELECT count(*) FROM pg_catalog.pg_policies WHERE schemaname = 'public') <> 16 THEN
+  -- 16 policies from 0004; migration 0009 adds audit_log's two.
+  IF (SELECT count(*) FROM pg_catalog.pg_policies WHERE schemaname = 'public' AND tablename <> 'audit_log') <> 16 THEN
     RAISE EXCEPTION 'migration 0004 is not applied (expected 16 policies)';
   END IF;
 END $$;

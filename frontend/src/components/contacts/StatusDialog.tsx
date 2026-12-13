@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
-import { updateContact } from '../../api/contacts'
+import { getContact, isVersionConflict, newestContact, updateContact } from '../../api/contacts'
+import { useCurrentUser } from '../../context/AuthContext'
 import { STATUSES, type Status } from '../../lib/constants'
 import { todayISO } from '../../lib/format'
+import { statusChoices } from '../../lib/permissions'
 import type { Contact, MemberContactPatch } from '../../lib/types'
 import { Button } from '../ui/Button'
 import { Field, Input, Select, Textarea } from '../ui/Field'
@@ -20,12 +22,19 @@ interface Props {
  * PATCH /api/contacts/:id. Every role may change these fields. The database records the status
  * change in the history by itself.
  */
-export function StatusDialog({ contact, onClose, onSaved }: Props) {
+export function StatusDialog({ contact: given, onClose, onSaved }: Props) {
+  // After a 409 the dialog shows (and edits) the reloaded contact, even if the page still holds the old one.
+  const [reloaded, setReloaded] = useState<Contact | null>(null)
+  const contact = newestContact(given, reloaded)
   const [status, setStatus] = useState<Status>('Not contacted')
   const [notes, setNotes] = useState('')
   const [followUp, setFollowUp] = useState('')
   const [saving, setSaving] = useState(false)
   const toast = useToast()
+  const me = useCurrentUser()
+  // Q-3: only an admin sets or clears Blacklisted; the backend refuses it for everyone else.
+  const choices = contact ? statusChoices(me.role, contact.status, STATUSES) : [...STATUSES]
+  const statusLocked = choices.length === 1
 
   useEffect(() => {
     if (contact) {
@@ -55,12 +64,25 @@ export function StatusDialog({ contact, onClose, onSaved }: Props) {
     if (!contact || unchanged) return
     setSaving(true)
     try {
-      const updated = await updateContact(contact.id, changes)
+      const updated = await updateContact(contact.id, contact.version, changes)
       toast.success(changes.status ? `Status changed to "${changes.status}"` : 'Contact updated')
       onSaved(updated)
       onClose()
     } catch (e) {
-      toast.error((e as Error).message)
+      if (isVersionConflict(e)) {
+        // D-3: someone saved this contact after it was opened. Show the latest version here (the
+        // form refills from it) and let the user decide again; nothing of theirs was saved.
+        try {
+          const latest = await getContact(contact.id)
+          setReloaded(latest)
+          onSaved(latest)
+          toast.error('Someone else changed this contact. The latest version is shown now; make your change again.')
+        } catch (reload) {
+          toast.error((reload as Error).message)
+        }
+      } else {
+        toast.error((e as Error).message)
+      }
     } finally {
       setSaving(false)
     }
@@ -88,9 +110,9 @@ export function StatusDialog({ contact, onClose, onSaved }: Props) {
           <p className="flex items-center gap-2 text-sm text-slate-500">
             Current: <StatusBadge status={contact.status} />
           </p>
-          <Field label="New status" htmlFor="status">
-            <Select id="status" value={status} onChange={(e) => setStatus(e.target.value as Status)}>
-              {STATUSES.map((s) => (
+          <Field label="New status" htmlFor="status" hint={statusLocked ? 'Only an admin can change a Blacklisted contact\'s status.' : undefined}>
+            <Select id="status" value={status} disabled={statusLocked} onChange={(e) => setStatus(e.target.value as Status)}>
+              {choices.map((s) => (
                 <option key={s}>{s}</option>
               ))}
             </Select>

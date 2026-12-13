@@ -1,8 +1,7 @@
 // Upload records — backend/src/modules/api.routes.ts (upload records section).
-// A record says who uploaded a file for whom, with row counts. The backend does NOT read files or
-// create contacts from them (D10): the page parses the file, creates each contact with
-// api/contacts.ts createContact, then records the totals here.
-// Not offered by the backend: CSV/XLSX import, upload preview or commit, editing or deleting a record.
+// A record says who uploaded a file for whom, with row counts. CSV imports (api/contacts.ts
+// previewImport / commitImport) write their own record; createUploadRecord records an upload made
+// some other way (ED, admin). Not offered: editing or deleting a record.
 import { http } from './http.ts'
 import type { Paginated, UploadListQuery, UploadRecord, UploadRecordCreateInput } from '../lib/types'
 

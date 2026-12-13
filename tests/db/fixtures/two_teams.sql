@@ -48,14 +48,14 @@ INSERT INTO public.users (id, name, email, role, team_id, is_active) VALUES
   ('aaaaaaaa-0000-4000-8000-000000000023', 'T:m_b2',      't-m-b2@svce.ac.in',      'member', 'aaaaaaaa-0000-4000-8000-000000000032', true);
 
 INSERT INTO public.contacts (id, owner_id, created_by, hr_name, company, phone, email, interview_mode) VALUES
-  ('aaaaaaaa-0000-4000-8000-000000000041', 'aaaaaaaa-0000-4000-8000-000000000012', 'aaaaaaaa-0000-4000-8000-000000000012', 'T:c_a1_x', 'T Co 1', '+91 90000 00041', 't-41@example.test', 'Online'),
-  ('aaaaaaaa-0000-4000-8000-000000000042', 'aaaaaaaa-0000-4000-8000-000000000012', 'aaaaaaaa-0000-4000-8000-000000000011', 'T:c_a1_y', 'T Co 2', '+91 90000 00042', 't-42@example.test', 'Offline'),
-  ('aaaaaaaa-0000-4000-8000-000000000043', 'aaaaaaaa-0000-4000-8000-000000000013', 'aaaaaaaa-0000-4000-8000-000000000013', 'T:c_a2',   'T Co 3', '+91 90000 00043', 't-43@example.test', 'Online'),
-  ('aaaaaaaa-0000-4000-8000-000000000044', 'aaaaaaaa-0000-4000-8000-000000000011', 'aaaaaaaa-0000-4000-8000-000000000011', 'T:c_eda',  'T Co 4', '+91 90000 00044', NULL,                'Online'),
-  ('aaaaaaaa-0000-4000-8000-000000000045', 'aaaaaaaa-0000-4000-8000-000000000014', 'aaaaaaaa-0000-4000-8000-000000000014', 'T:c_aoff', 'T Co 5', '+91 90000 00045', 't-45@example.test', 'Online'),
-  ('aaaaaaaa-0000-4000-8000-000000000051', 'aaaaaaaa-0000-4000-8000-000000000022', 'aaaaaaaa-0000-4000-8000-000000000022', 'T:c_b1',   'T Co 6', '+91 90000 00051', 't-51@example.test', 'Online'),
-  ('aaaaaaaa-0000-4000-8000-000000000052', 'aaaaaaaa-0000-4000-8000-000000000023', 'aaaaaaaa-0000-4000-8000-000000000021', 'T:c_b2',   'T Co 7', '+91 90000 00052', 't-52@example.test', 'Offline'),
-  ('aaaaaaaa-0000-4000-8000-000000000053', 'aaaaaaaa-0000-4000-8000-000000000021', 'aaaaaaaa-0000-4000-8000-000000000021', 'T:c_edb',  'T Co 8', '+91 90000 00053', NULL,                'Online');
+  ('aaaaaaaa-0000-4000-8000-000000000041', 'aaaaaaaa-0000-4000-8000-000000000012', 'aaaaaaaa-0000-4000-8000-000000000012', 'T:c_a1_x', 'T Co 1', '9000000041', 't-41@example.test', 'Online'),
+  ('aaaaaaaa-0000-4000-8000-000000000042', 'aaaaaaaa-0000-4000-8000-000000000012', 'aaaaaaaa-0000-4000-8000-000000000011', 'T:c_a1_y', 'T Co 2', '9000000042', 't-42@example.test', 'Offline'),
+  ('aaaaaaaa-0000-4000-8000-000000000043', 'aaaaaaaa-0000-4000-8000-000000000013', 'aaaaaaaa-0000-4000-8000-000000000013', 'T:c_a2',   'T Co 3', '9000000043', 't-43@example.test', 'Online'),
+  ('aaaaaaaa-0000-4000-8000-000000000044', 'aaaaaaaa-0000-4000-8000-000000000011', 'aaaaaaaa-0000-4000-8000-000000000011', 'T:c_eda',  'T Co 4', '9000000044', NULL,                'Online'),
+  ('aaaaaaaa-0000-4000-8000-000000000045', 'aaaaaaaa-0000-4000-8000-000000000014', 'aaaaaaaa-0000-4000-8000-000000000014', 'T:c_aoff', 'T Co 5', '9000000045', 't-45@example.test', 'Online'),
+  ('aaaaaaaa-0000-4000-8000-000000000051', 'aaaaaaaa-0000-4000-8000-000000000022', 'aaaaaaaa-0000-4000-8000-000000000022', 'T:c_b1',   'T Co 6', '9000000051', 't-51@example.test', 'Online'),
+  ('aaaaaaaa-0000-4000-8000-000000000052', 'aaaaaaaa-0000-4000-8000-000000000023', 'aaaaaaaa-0000-4000-8000-000000000021', 'T:c_b2',   'T Co 7', '9000000052', 't-52@example.test', 'Offline'),
+  ('aaaaaaaa-0000-4000-8000-000000000053', 'aaaaaaaa-0000-4000-8000-000000000021', 'aaaaaaaa-0000-4000-8000-000000000021', 'T:c_edb',  'T Co 8', '9000000053', NULL,                'Online');
 
 INSERT INTO public.status_history (id, contact_id, old_status, new_status, note, changed_by) VALUES
   ('aaaaaaaa-0000-4000-8000-000000000061', 'aaaaaaaa-0000-4000-8000-000000000041', 'Not contacted', 'Email sent',        'T:h_a1',   'aaaaaaaa-0000-4000-8000-000000000012'),

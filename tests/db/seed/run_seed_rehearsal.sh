@@ -390,15 +390,17 @@ OUT=$(pg -U hrdb_app -d "$DB" -v confirm_target="$TARGET" -v confirm_sysid="$SYS
 check C4 "recovery refuses a non-superuser (hrdb_app)" "$( { echo "$OUT" | grep -q 'run as the cluster superuser'; } && echo 0 || echo 1)"
 bg_session hrdb_app 60 || die "background session did not start"
 OUT=$(recover -v mode=delete)
-check C5 "recovery refuses while another session is connected (backend running)" "$( { echo "$OUT" | grep -q 'other sessions are connected'; } && echo 0 || echo 1)"
+# A refusal must print its own reason after RECOVER|REFUSED| (Stage 6: a malformed-array error is not a refusal).
+refused_for() { echo "$OUT" | grep -q "RECOVER|REFUSED|.*$1" && ! echo "$OUT" | grep -q 'malformed array literal'; }
+check C5 "recovery refuses while another session is connected (backend running)" "$( { refused_for 'other sessions are connected'; } && echo 0 || echo 1)"
 end_sessions hrdb_app
 refuse_with() {   # refuse_with <id> <setup sql> <undo sql> <expected text> <description>
   su -c "SET session_replication_role = replica" -c "$2"
   OUT=$(recover -v mode=delete)
   su -c "SET session_replication_role = replica" -c "$3"
-  check "$1" "recovery refuses when $5" "$( { echo "$OUT" | grep -q "$4"; } && echo 0 || echo 1)"
+  check "$1" "recovery refuses when $5" "$( { refused_for "$4"; } && echo 0 || echo 1)"
 }
-refuse_with C6 "INSERT INTO public.contacts (id, owner_id, hr_name, company, phone) VALUES ('cccccccc-0000-4000-8000-000000000001', '$MEM', 'R', 'R', '1')" \
+refuse_with C6 "INSERT INTO public.contacts (id, owner_id, hr_name, company, phone) VALUES ('cccccccc-0000-4000-8000-000000000001', '$MEM', 'R', 'R', '9000000001')" \
   "DELETE FROM public.contacts WHERE id = 'cccccccc-0000-4000-8000-000000000001'" "contacts exist" "contacts exist"
 refuse_with C7 "INSERT INTO hrdb_auth.sessions (token_hash, user_id, expires_at, idle_timeout) VALUES (decode(repeat('00', 32), 'hex'), '$MEM', now() + interval '1 hour', interval '1 hour')" \
   "DELETE FROM hrdb_auth.sessions" "sign-in sessions exist" "sign-in sessions exist"

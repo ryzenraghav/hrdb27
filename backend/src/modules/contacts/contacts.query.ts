@@ -1,5 +1,6 @@
 import { TODAY_IST } from '../../lib/istDate.js';
 import { escapeLike } from '../../lib/listing.js';
+import { normalizeIndianPhone } from '../../lib/phone.js';
 import type { ContactListInput } from './contacts.schemas.js';
 
 /**
@@ -45,7 +46,7 @@ export const ENRICHED_COLUMNS = `
   c.address, c.status::text AS status, c.follow_up_date::text AS follow_up_date, c.notes,
   c.created_by::text AS created_by, (cb.id IS NOT NULL) AS creator_visible,
   cb.name AS creator_name, cb.email AS creator_email, cb.role::text AS creator_role,
-  c.created_at, c.updated_at`;
+  c.created_at, c.updated_at, c.version`;
 
 /** Joins that read users THROUGH RLS: a user the caller may not see simply does not join. */
 export const ENRICHED_JOINS = `
@@ -72,7 +73,10 @@ export function buildContactListQuery(q: ContactListInput): SqlQuery {
       `c.company ILIKE ${like} ESCAPE '\\'`,
       `c.email ILIKE ${like} ESCAPE '\\'`,
     ];
-    const digits = q.q.replace(/\D/g, '');
+    // A complete number in any accepted format ("+91 98765 43210") searches its canonical form,
+    // as stored (D-1); anything else searches its digits as typed.
+    const whole = normalizeIndianPhone(q.q);
+    const digits = whole.ok ? whole.value : q.q.replace(/\D/g, '');
     if (digits.length >= 3) any.push(`regexp_replace(c.phone, '[^0-9]', '', 'g') LIKE ${param(`%${digits}%`)}`);
     where.push(`(${any.join(' OR ')})`);
   }

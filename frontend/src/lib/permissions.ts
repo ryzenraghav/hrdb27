@@ -19,20 +19,32 @@ export type Action =
   | 'user.manage'
   | 'team.read'
   | 'team.manage'
+  // Stage 4 (migration 0009)
+  | 'contact.delete'
+  | 'contact.restore'
+  | 'contact.transfer'
+  | 'contact.handover'
+  | 'contact.export'
+  | 'contact.import'
+  | 'audit.read'
 
 const ALLOWED: Readonly<Record<Role, ReadonlySet<Action>>> = {
   member: new Set<Action>([
     'contact.read', 'contact.create', 'contact.update', 'contact.history.read',
     'upload.read', 'pitch.read', 'user.read', 'team.read',
+    'contact.import',
   ]),
   ed: new Set<Action>([
     'contact.read', 'contact.create', 'contact.update', 'contact.reassign', 'contact.history.read',
     'upload.read', 'upload.create', 'pitch.read', 'pitch.write', 'user.read', 'team.read',
+    'contact.delete', 'contact.transfer', 'contact.export', 'contact.import',
   ]),
   admin: new Set<Action>([
     'contact.read', 'contact.create', 'contact.update', 'contact.reassign', 'contact.history.read',
     'upload.read', 'upload.create', 'pitch.read', 'pitch.write', 'user.read', 'user.manage',
     'team.read', 'team.manage',
+    'contact.delete', 'contact.restore', 'contact.transfer', 'contact.handover', 'contact.export',
+    'contact.import', 'audit.read',
   ]),
 }
 
@@ -52,6 +64,22 @@ export const STAFF_EDITABLE_CONTACT_FIELDS = [
 
 export function editableContactFields(role: Role): readonly ContactField[] {
   return role === 'member' ? MEMBER_EDITABLE_CONTACT_FIELDS : STAFF_EDITABLE_CONTACT_FIELDS
+}
+
+/** Q-3: statuses only an admin may set or clear (backend authz/policy.ts ADMIN_ONLY_STATUSES). */
+export const ADMIN_ONLY_STATUSES = ['Blacklisted'] as const
+
+const adminOnly = (s: string | null | undefined) => s != null && (ADMIN_ONLY_STATUSES as readonly string[]).includes(s)
+
+/** Whether `role` may move a contact from status `from` (null: a new contact) to `to`. */
+export function canChangeStatus(role: Role, from: string | null, to: string): boolean {
+  if (role === 'admin') return true
+  return from === null ? !adminOnly(to) : adminOnly(from) === adminOnly(to)
+}
+
+/** The statuses to offer `role` for a contact now in status `from` (always including `from`). */
+export function statusChoices<S extends string>(role: Role, from: S, all: readonly S[]): S[] {
+  return all.filter((s) => s === from || canChangeStatus(role, from, s))
 }
 
 /*

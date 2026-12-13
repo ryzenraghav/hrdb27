@@ -1,7 +1,6 @@
 # HRDB — Frontend ↔ Backend Contract (for Raghav)
 
-The frontend is finished and runs on **mock data** that has the same shape as the database below.
-To connect the real backend, replace the body of each function in `src/api/` (each one has a `TODO Supabase:` comment).
+The functions in `src/api/` call the HRDB backend's `/api` and `/auth` routes through `src/api/http.ts`; the backend's OpenAPI document (`/docs/json`, outside production) is the authoritative contract.
 **Pages never touch data directly**, so nothing else should need to change.
 
 If you rename a table or column, update it in **`src/lib/types.ts`** and **`src/lib/constants.ts`**: those two files are the single source of truth on the frontend.
@@ -67,7 +66,7 @@ Notes:
 | `api/pitch.ts` | `getPitch()` | → sections ordered by display_order | everyone |
 | | `savePitch(sections)` | → sections | Admin only. Array order = display_order |
 
-**Errors:** throw/return a message for toasts. For forms, return field errors as `{ field_name: 'message' }`; the forms show them under each field (see `ApiError.fieldErrors` in `api/mockDb.ts`).
+**Errors:** every error response is `{ error: { code, message, details? } }`; `src/api/http.ts` turns it into an `ApiError` (toasts show the message; forms show field errors under each field). Codes are listed in `src/lib/types.ts`.
 
 ## 4. Access rules (must be enforced in the database, the UI only hides buttons)
 - Member: own contacts only. Cannot delete, reassign or export.

@@ -76,7 +76,7 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (root, op
   const { auth, store, verifier, loadProfile } = opts;
 
   async function sessionResponse(userId: string, token: string, expiresAt: Date) {
-    const profile = await loadProfile(toTrustedUserId(userId));
+    const profile = await loadProfile(toTrustedUserId(userId), hashSessionToken(token));
     if (profile === null) return null;
     return { user: toUserBody(profile), session: { expiresAt: expiresAt.toISOString() }, csrfToken: csrfTokenFor(token) };
   }
@@ -125,6 +125,11 @@ export const authRoutes: FastifyPluginAsync<AuthRoutesOptions> = async (root, op
 
       if (result.outcome !== 'ok') {
         request.log.info({ outcome: result.outcome }, 'google sign-in refused');
+        // Q-35 (Stage 7): the refusal is recorded in the audit log with the attempted email. A
+        // failure to record it is logged and does not change the response.
+        await (store.recordSignInDenied?.(identity.email, result.outcome) ?? Promise.resolve()).catch((err: { code?: string }) => {
+          request.log.warn({ dbError: { code: err.code } }, 'could not record the refused sign-in');
+        });
         clearSessionCookie(reply, auth);
         const [status, code, message] = REFUSALS[result.outcome];
         throw new HttpError(status, code, message);

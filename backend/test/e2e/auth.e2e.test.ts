@@ -15,7 +15,7 @@ import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyPluginAsync } from 'fastify';
 import { buildApp, type App } from '../../src/app.js';
-import { integrationConfig } from '../helpers/config.js';
+import { e2eLoginOverride, integrationConfig } from '../helpers/config.js';
 import { signIdToken, testVerifier } from '../helpers/googleTokens.js';
 
 const APP_URL = process.env.HRDB_E2E_DATABASE_URL;
@@ -95,7 +95,7 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('end-to-end si
       [ID.member, ID.inactive, ID.linked, ID.other, ID.deact, ID.team],
     );
     app = await buildApp({
-      config: integrationConfig({ DATABASE_URL: APP_URL! }),
+      config: integrationConfig({ DATABASE_URL: APP_URL!, ...e2eLoginOverride() }),
       googleVerifier: testVerifier(),
       extraPlugins: [e2eRoutes],
     });

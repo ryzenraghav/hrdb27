@@ -83,8 +83,9 @@ describe('single user changes cannot change who the admins are', () => {
 describe('replaceAdmin', () => {
   const body = (outgoingAdminId: string, replacementUserId: string) => AdminReplacementBody.parse({ outgoingAdminId, replacementUserId });
 
-  it('locks both rows in id order, promotes the replacement (no team) and deactivates the outgoing admin', async () => {
-    const f = fakeTx([row(A2, 'admin'), row(M1, 'member', true, TEAM)]);
+  // Stage 6 (F-04): the lock query also returns the acting admin's own row (A1), as the database does.
+  it('locks the acting, outgoing and replacement rows in id order, promotes the replacement (no team) and deactivates the outgoing admin', async () => {
+    const f = fakeTx([row(A1, 'admin'), row(A2, 'admin'), row(M1, 'member', true, TEAM)]);
     const out = await replaceAdmin(f.tx, admin, body(A2, M1));
     expect(out.outgoing.id).toBe(A2);
     expect(out.replacement.id).toBe(M1);
@@ -92,9 +93,12 @@ describe('replaceAdmin', () => {
     expect(f.writes()).toEqual([
       expect.stringMatching(/^UPDATE public\.users AS u SET role = 'admin'::public\.user_role, team_id = NULL WHERE u\.id = \$1/),
       expect.stringMatching(/^UPDATE public\.users AS u SET is_active = false WHERE u\.id = \$1/),
+      // Stage 4: one audit event ties the two changes together.
+      expect.stringMatching(/^INSERT INTO public\.audit_log \(action, entity_type, entity_id, details\)/),
     ]);
-    // The replacement left team A; the team/ED agreement is checked for that team.
-    expect(f.calls.at(-1)).toMatch(/AS problems/);
+    // The replacement left team A; the team/ED agreement is checked for that team (before the event).
+    expect(f.calls.at(-2)).toMatch(/AS problems/);
+    expect(f.calls.at(-1)).toMatch(/^INSERT INTO public\.audit_log/);
   });
 
   it.each([
@@ -107,7 +111,8 @@ describe('replaceAdmin', () => {
     ['a replacement who leads a team', A2, M1, [row(A2, 'admin'), row(M1, 'ed', true, TEAM, TEAM)], 'invalid_replacement'],
     ['a replacement who is already an admin', A2, M1, [row(A2, 'admin'), row(M1, 'admin')], 'invalid_replacement'],
   ] as const)('refuses %s (%s), without writing', async (_l, out, rep, rows, code) => {
-    const f = fakeTx([...rows]);
+    // The acting admin (A1, active) is always among the locked rows, as in the database.
+    const f = fakeTx(rows.some((r) => r.id === A1) ? [...rows] : [row(A1, 'admin'), ...rows]);
     expect(await codeOf(replaceAdmin(f.tx, admin, body(out, rep)))).toBe(code);
     expect(f.writes()).toEqual([]);
   });

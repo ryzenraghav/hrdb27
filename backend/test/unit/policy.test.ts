@@ -77,22 +77,25 @@ describe('C2: contact fields a member may edit', () => {
     for (const a of [ed, admin]) expect(() => assertEditableContactFields(a, ['hrName', 'company', 'phone', 'email', 'status'])).not.toThrow();
   });
   it('the member schema refuses identifying fields; the staff schema accepts them', () => {
-    expect(MemberContactPatchBody.safeParse({ hrName: 'X' }).success).toBe(false);
-    expect(MemberContactPatchBody.safeParse({ phone: '9876543210' }).success).toBe(false);
-    expect(MemberContactPatchBody.safeParse({ status: 'Email sent', notes: 'ok' }).success).toBe(true);
-    expect(StaffContactPatchBody.safeParse({ hrName: 'X', company: 'Y' }).success).toBe(true);
+    expect(MemberContactPatchBody.safeParse({ version: 1, hrName: 'X' }).success).toBe(false);
+    expect(MemberContactPatchBody.safeParse({ version: 1, phone: '9876543210' }).success).toBe(false);
+    expect(MemberContactPatchBody.safeParse({ version: 1, status: 'Email sent', notes: 'ok' }).success).toBe(true);
+    expect(StaffContactPatchBody.safeParse({ version: 1, hrName: 'X', company: 'Y' }).success).toBe(true);
     expect(contactPatchBodyFor('member')).toBe(MemberContactPatchBody);
     expect(contactPatchBodyFor('ed')).toBe(StaffContactPatchBody);
   });
   it('no patch schema accepts ownership or attribution fields', () => {
     for (const key of ['ownerId', 'owner_id', 'createdBy', 'created_by', 'updatedAt', 'id', 'role', 'teamId']) {
-      expect(StaffContactPatchBody.safeParse({ status: 'Email sent', [key]: member.userId }).success).toBe(false);
-      expect(MemberContactPatchBody.safeParse({ status: 'Email sent', [key]: member.userId }).success).toBe(false);
+      expect(StaffContactPatchBody.safeParse({ version: 1, status: 'Email sent', [key]: member.userId }).success).toBe(false);
+      expect(MemberContactPatchBody.safeParse({ version: 1, status: 'Email sent', [key]: member.userId }).success).toBe(false);
     }
   });
   it('an empty patch is refused', () => {
     expect(MemberContactPatchBody.safeParse({}).success).toBe(false);
     expect(StaffContactPatchBody.safeParse({}).success).toBe(false);
+    // version alone changes nothing (D-3)
+    expect(MemberContactPatchBody.safeParse({ version: 1 }).success).toBe(false);
+    expect(StaffContactPatchBody.safeParse({ version: 1 }).success).toBe(false);
   });
 });
 

@@ -159,7 +159,7 @@ describe('ContactResponse', () => {
       email: null, interviewMode: null, hrCount: 1, transport: 'None', internship: false, address: null,
       status: 'Not contacted', followUpDate: null, notes: null, createdBy: null,
       creator: { kind: 'restricted', id: null, label: 'Team lead or admin' },
-      createdAt: '2026-12-11T00:00:00.000Z', updatedAt: '2026-12-11T00:00:00.000Z',
+      createdAt: '2026-12-11T00:00:00.000Z', updatedAt: '2026-12-11T00:00:00.000Z', version: 1,
       google_sub: 'secret', owner_id: 'x', creator_email: 'e@x',
     });
     expect(Object.keys(out)).not.toEqual(expect.arrayContaining(['google_sub']));

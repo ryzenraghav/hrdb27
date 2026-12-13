@@ -10,7 +10,8 @@ export interface UserProfile {
   teamId: string | null;
 }
 
-export type ProfileLoader = (userId: TrustedUserId) => Promise<UserProfile | null>;
+/** `tokenHash`: the session being answered for; under migration 0011 the database verifies it. */
+export type ProfileLoader = (userId: TrustedUserId, tokenHash?: Buffer) => Promise<UserProfile | null>;
 
 /**
  * Reads the signed-in user's own row AS that user: a read-only transaction with app.user_id set
@@ -18,7 +19,7 @@ export type ProfileLoader = (userId: TrustedUserId) => Promise<UserProfile | nul
  * 0001), so this returns null for them.
  */
 export function pgProfileLoader(pool: DbPool): ProfileLoader {
-  return (userId) =>
+  return (userId, tokenHash) =>
     withUserTransaction(
       pool,
       userId,
@@ -32,6 +33,6 @@ export function pgProfileLoader(pool: DbPool): ProfileLoader {
         const r = rows[0];
         return r === undefined ? null : { id: r.id, name: r.name, email: r.email, role: r.role, teamId: r.team_id };
       },
-      { readOnly: true },
+      tokenHash === undefined ? { readOnly: true } : { readOnly: true, tokenHash },
     );
 }

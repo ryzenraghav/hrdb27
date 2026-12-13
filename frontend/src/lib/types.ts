@@ -66,6 +66,27 @@ export type KnownApiErrorCode =
   // pitch and uploads
   | 'pitch_section_exists'
   | 'invalid_recipient'
+  // Stage 4
+  | 'version_conflict' // 409, also for deletion with a stale version
+  | 'blacklisted_not_deletable' // 409, Q-4
+  | 'restore_conflict' // 409, Q-5: the phone or email is in use again
+  | 'transfer_stale' // 409, Q-14b: something changed since the preview
+  | 'reason_required' // 422, Q-13
+  | 'contacts_not_found' // 404, a selected contact is missing or outside your team
+  | 'export_scope' // 403, an ED exports only their own team
+  | 'import_changed' // 409, the file changed since the preview
+  | 'import_key_used' // 409
+  | 'import_key_conflict' // 409, Stage 6: the import key was already used for a different file
+  | 'owner_inactive' // 409, Stage 6: the new owner was deactivated meanwhile
+  | 'actor_not_active_admin' // 403, Stage 6: the acting admin was replaced meanwhile
+  | 'recipient_not_allowed' // 403, a member imports only for themselves
+  | 'rate_limited' // 429, Q-27 (Stage 7: shared by every backend instance; Retry-After)
+  // Stage 7 (migration 0011)
+  | 'database_busy' // 503, a lock wait or time limit: nothing changed, retry (Retry-After)
+  | 'replacement_owns_contacts' // 409, Q-51: a user who owns contacts cannot become an admin
+  | 'owner_not_eligible' // 409, contacts are owned only by members and EDs
+  | 'restore_owner_inactive' // 409, the old owner is no longer an active member or ED: name ownerId
+  | 'auth_not_configured' // 503, sign-in is not configured on the server
 
 // ── Who did something (authz/labels.ts ActorRef, decision C10) ──
 
@@ -109,7 +130,8 @@ export interface Contact {
   owner: ContactOwner | null
   hrName: string
   company: string
-  /** Stored as typed. Uniqueness is on the digits only. */
+  /** Canonical 10 digits (Q-7, migration 0008): any accepted spelling is stored this way, so
+   *  "+91 98765 43210" and "098765 43210" are the same number. Display with formatIndianPhone. */
   phone: string
   email: string | null
   /** The response schema says string; the database CHECK allows only these values. */
@@ -127,9 +149,11 @@ export interface Contact {
   creator: ActorRef
   createdAt: string
   updatedAt: string
+  /** D-3: changes on every save. Send it back with an edit; a stale one is 409 version_conflict. */
+  version: number
 }
 
-/** ContactCreateBody (strict: any other key is a 400). Limits: hrName ≤150, company ≤200, phone 5–30 of [+0-9 ().-]. */
+/** ContactCreateBody (strict: any other key is a 400). Limits: hrName ≤150, company ≤200; phone: an Indian number (lib/phone.ts). */
 export interface ContactCreateInput {
   hrName: string
   company: string
@@ -390,4 +414,136 @@ export interface UploadListQuery {
   to?: string
   page?: number // default 1
   pageSize?: number // default 50, max 100
+}
+
+// ── Stage 4 (migration 0009): deletion, transfers, export, import, audit ──
+
+/** lifecycle.service.ts DeletedContactResponse (admin). */
+export interface DeletedContact {
+  id: string
+  hrName: string
+  company: string
+  phone: string
+  email: string | null
+  status: Status
+  owner: { id: string; label: string } | null
+  deletedAt: string
+  deletedBy: { id: string; label: string } | null
+  deleteReason: string
+  version: number
+}
+
+/** transfers.service.ts TransferPreviewBody. */
+export type TransferRequest =
+  | { kind: 'selected'; contactIds: string[]; toOwnerId: string }
+  | { kind: 'handover'; fromOwnerId: string; toOwnerId: string }
+
+export interface TransferPerson {
+  id: string
+  name: string
+  teamId: string | null
+  teamName: string | null
+}
+
+/** TransferPreviewResponse. `token` goes back with the commit. */
+export interface TransferPreview {
+  kind: 'selected' | 'handover'
+  to: TransferPerson
+  from: TransferPerson | null
+  count: number
+  crossTeam: boolean
+  reasonRequired: boolean
+  contacts: {
+    id: string
+    hrName: string
+    company: string
+    status: Status
+    owner: { id: string; name: string } | null
+    teamName: string | null
+    version: number
+  }[]
+  token: string
+}
+
+/** TransferCommitResponse. */
+export interface TransferResult {
+  transferId: string
+  count: number
+  toOwnerId: string
+  fromDeactivated: boolean
+}
+
+/** A CSV file the backend produced (export, import template). */
+export interface CsvFile {
+  fileName: string
+  csv: string
+  rowCount: number
+}
+
+/** export.service.ts ExportBody. An ED exports their own team; an admin all or one team. */
+export type ExportRequest = { scope: 'all' } | { scope: 'team'; teamId?: string }
+
+export type ImportRowStatus = 'new' | 'invalid' | 'duplicate_in_file' | 'already_in_hrdb'
+
+export interface ImportRowOutcome {
+  row: number
+  status: ImportRowStatus
+  errors: { field: string | null; code: string; message: string }[]
+  duplicateOfRow: number | null
+  hrName: string | null
+  company: string | null
+  phone: string | null
+}
+
+export interface ImportTotals {
+  rows: number
+  new: number
+  invalid: number
+  duplicateInFile: number
+  alreadyInHrdb: number
+}
+
+/** import.service.ts ImportPreviewResponse. Nothing is saved by a preview. */
+export interface ImportPreview {
+  forMemberId: string
+  columns: { mapped: { column: string; header: string }[]; ignored: string[] }
+  totals: ImportTotals
+  rows: ImportRowOutcome[]
+  token: string
+}
+
+/** ImportCommitResponse. `replayed`: this import key was committed before; nothing was imported again. */
+export interface ImportResult {
+  replayed: boolean
+  uploadId: string
+  rowsTotal: number
+  rowsAdded: number
+  rowsSkipped: number
+  totals: ImportTotals | null
+  rows: ImportRowOutcome[]
+}
+
+/** audit.service.ts AuditEventResponse (admin). */
+export interface AuditEvent {
+  id: string
+  occurredAt: string
+  actor: { kind: 'user' | 'system'; id: string | null; label: string }
+  action: string
+  entityType: 'user' | 'team' | 'hr_pitch_section' | 'contact' | 'transfer' | 'export' | 'upload'
+  entityId: string | null
+  before: Record<string, unknown> | null
+  after: Record<string, unknown> | null
+  details: Record<string, unknown> | null
+}
+
+/** AuditListQuery. Newest first. from/to are IST days. */
+export interface AuditListQuery {
+  action?: string
+  entityType?: AuditEvent['entityType']
+  entityId?: string
+  actorId?: string
+  from?: string
+  to?: string
+  page?: number
+  pageSize?: number // default 50, max 200
 }

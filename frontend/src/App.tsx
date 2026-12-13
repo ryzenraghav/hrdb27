@@ -20,6 +20,8 @@ import AllContacts from './pages/admin/AllContacts'
 import UsersPage from './pages/admin/Users'
 import TeamsPage from './pages/admin/Teams'
 import PitchEditor from './pages/admin/PitchEditor'
+import DeletedContacts from './pages/admin/DeletedContacts'
+import AuditLog from './pages/admin/AuditLog'
 
 /**
  * Nothing renders until the start-up session check has finished, so no protected page can flash
@@ -105,6 +107,8 @@ export default function App() {
             <Route path="/admin/users" element={<RequireRole roles={['admin']}><UsersPage /></RequireRole>} />
             <Route path="/admin/teams" element={<RequireRole roles={['admin']}><TeamsPage /></RequireRole>} />
             <Route path="/admin/pitch" element={<RequireRole roles={['admin']}><PitchEditor /></RequireRole>} />
+            <Route path="/admin/deleted" element={<RequireRole roles={['admin']}><DeletedContacts /></RequireRole>} />
+            <Route path="/admin/audit" element={<RequireRole roles={['admin']}><AuditLog /></RequireRole>} />
 
             <Route path="*" element={<NotFound />} />
           </Route>

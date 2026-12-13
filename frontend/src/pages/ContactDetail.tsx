@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, ArrowRightLeft, Mail, Pencil, Phone, RefreshCw } from 'lucide-react'
+import { ArrowLeft, ArrowRightLeft, Mail, Pencil, Phone, RefreshCw, Trash2 } from 'lucide-react'
 import { getContact, getContactHistory, reassignContact } from '../api/contacts'
 import { BlacklistBanner, StatusBadge } from '../components/contacts/StatusBadge'
 import { ContactFormModal } from '../components/contacts/ContactFormModal'
+import { DeleteContactDialog } from '../components/contacts/DeleteContactDialog'
 import { StatusDialog } from '../components/contacts/StatusDialog'
 import { StatusHistoryTimeline } from '../components/contacts/StatusHistoryTimeline'
 import { Button } from '../components/ui/Button'
@@ -17,6 +18,7 @@ import { useAssignableOwners } from '../hooks/useAssignableOwners'
 import { useAsync } from '../hooks/useAsync'
 import { displayName, formatDate } from '../lib/format'
 import { can } from '../lib/permissions'
+import { formatIndianPhone, telHref } from '../lib/phone'
 
 /** One contact: details, actions and full status history. URL: /contacts/:id */
 export default function ContactDetail() {
@@ -33,6 +35,8 @@ export default function ContactDetail() {
   const [reassigning, setReassigning] = useState(false)
   const [destId, setDestId] = useState('')
   const [moving, setMoving] = useState(false)
+  const [deleting, setDeleting] = useState(false)
+  const canDelete = can(me.role, 'contact.delete')
 
   if (loading && !c) return <Spinner />
   if (error || !c)
@@ -66,7 +70,7 @@ export default function ContactDetail() {
 
   const details: [string, string][] = [
     ['Company', c.company],
-    ['Phone', c.phone],
+    ['Phone', formatIndianPhone(c.phone)],
     ['Email', c.email ?? '—'],
     ['Interview mode', c.interviewMode ?? '—'],
     ['HR count', String(c.hrCount)],
@@ -95,7 +99,7 @@ export default function ContactDetail() {
           <p className="mt-1 text-slate-500">{c.company}</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <a href={`tel:${c.phone}`}>
+          <a href={telHref(c.phone)}>
             <Button variant="secondary" icon={<Phone className="size-4" />}>
               Call
             </Button>
@@ -113,6 +117,11 @@ export default function ContactDetail() {
           {canReassign && (
             <Button variant="secondary" icon={<ArrowRightLeft className="size-4" />} onClick={() => (setDestId(''), setReassigning(true))}>
               Reassign
+            </Button>
+          )}
+          {canDelete && c.status !== 'Blacklisted' && (
+            <Button variant="secondary" icon={<Trash2 className="size-4" />} onClick={() => setDeleting(true)}>
+              Delete
             </Button>
           )}
           <Button icon={<RefreshCw className="size-4" />} onClick={() => setChangingStatus(true)}>
@@ -156,6 +165,18 @@ export default function ContactDetail() {
 
       <ContactFormModal open={editing} onClose={() => setEditing(false)} contact={c} onSaved={reloadAll} />
       <StatusDialog contact={changingStatus ? c : null} onClose={() => setChangingStatus(false)} onSaved={reloadAll} />
+      {canDelete && (
+        <DeleteContactDialog
+          contact={deleting ? c : null}
+          onClose={() => setDeleting(false)}
+          onStale={reloadAll}
+          onDeleted={() => {
+            toast.success('Contact deleted')
+            setDeleting(false)
+            navigate(-1)
+          }}
+        />
+      )}
       {canReassign && (
         <Modal
           open={reassigning}

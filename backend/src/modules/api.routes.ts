@@ -10,7 +10,12 @@ import {
   HistoryListResponse,
   StaffContactPatchBody,
 } from './contacts/contacts.schemas.js';
+import * as audit from './audit/audit.service.js';
 import * as contacts from './contacts/contacts.service.js';
+import * as exporter from './contacts/export.service.js';
+import * as importer from './contacts/import.service.js';
+import * as lifecycle from './contacts/lifecycle.service.js';
+import * as transfers from './contacts/transfers.service.js';
 import * as dashboard from './dashboard/dashboard.service.js';
 import * as pitch from './pitch/pitch.service.js';
 import * as teams from './teams/teams.service.js';
@@ -30,6 +35,15 @@ import * as users from './users/users.service.js';
 
 const IdParams = z.strictObject({ id: z.string().min(1).max(64) });
 const READ = { readOnly: true } as const;
+/** Stage 4: the import preview runs the real inserts and is then rolled back. */
+const DRY_RUN = { rollback: true } as const;
+/** An import carries the file's text in JSON: up to 3,000,000 characters, escaped. */
+const IMPORT_BODY_LIMIT = 8 * 1_048_576;
+const CsvFileResponse = z.object({
+  fileName: z.string(),
+  csv: z.string().describe('UTF-8 with a byte-order mark, RFC 4180 quoting, CRLF line ends.'),
+  rowCount: z.number().int().min(0),
+});
 
 export const apiRoutes: FastifyPluginAsync = async (root) => {
   const app = root.withTypeProvider<ZodTypeProvider>();
@@ -42,6 +56,33 @@ export const apiRoutes: FastifyPluginAsync = async (root) => {
   app.get('/contacts', { ...auth, schema: { summary: "List contacts", description: "Search, filter, sort and page the contacts the caller can see (member: own; ED: their team; admin: all). `q` searches HR name, company and email, and phone digits when it has 3 or more digits; never notes or address. Follow-up windows use today's date in Asia/Kolkata.", tags: ['contacts'], querystring: ContactListQuery, response: { 200: ContactListResponse } } }, (req) =>
     req.withActor((tx, actor) => contacts.listContacts(tx, actor, req.query), READ));
 
+  // --- Stage 4: deleted contacts, transfers, export, import (static paths before /contacts/:id) ----
+  app.get('/contacts/deleted', { ...auth, schema: { summary: "List deleted contacts (admin)", description: "Q-29: soft-deleted contacts, newest deletion first, with who deleted them and why. Deleted contacts appear in no other list.", tags: ['contacts'], querystring: lifecycle.DeletedListQuery, response: { 200: lifecycle.DeletedListResponse } } }, (req) =>
+    req.withActor((tx, actor) => lifecycle.listDeletedContacts(tx, actor, req.query), READ));
+
+  app.post('/contacts/transfers/preview', { ...auth, schema: { summary: "Preview a bulk transfer or handover (ED, admin)", description: "Validates everything and changes nothing. `selected`: the chosen contacts to one new owner (ED: within their team; admin: across teams). `handover` (admin): all of one person's contacts. Returns the affected contacts, whether a reason is required (handover, or any move to another team, Q-13) and a `token` for the commit.", tags: ['contacts'], body: transfers.TransferPreviewBody, response: { 200: transfers.TransferPreviewResponse } } }, (req) =>
+    req.withActor((tx, actor) => transfers.previewTransfer(tx, actor, req.body), READ));
+
+  app.post('/contacts/transfers', { ...auth, schema: { summary: "Commit a bulk transfer or handover (ED, admin)", description: "All or nothing. Refused (409 `transfer_stale`, nothing moved) if any contact changed, moved, was added or removed since the preview (Q-14b). Status and follow-up are kept (Q-14); each contact gets a history row and the transfer one audit event. A handover moves all of the person's contacts, including deleted ones, and may also deactivate them in the same transaction (Q-15); it is refused if any contact would be left with them.", tags: ['contacts'], body: transfers.TransferCommitBody, response: { 200: transfers.TransferCommitResponse } } }, (req) =>
+    req.withActor((tx, actor) => transfers.commitTransfer(tx, actor, req.body)));
+
+  app.post('/contacts/export', { ...auth, schema: { summary: "Export contacts as CSV (ED, admin)", description: "R14: an ED exports their own team; an admin all contacts or one team. Members cannot export. Deleted contacts are never included. Admin exports also carry the owner's email and team. Cells that a spreadsheet would run as a formula start with an apostrophe. Every export is recorded in the audit log (scope and row count, not the data).", tags: ['contacts'], body: exporter.ExportBody, response: { 200: CsvFileResponse } } }, (req) =>
+    req.withActor((tx, actor) => exporter.exportContacts(tx, actor, req.body)));
+
+  app.get('/contacts/import/template', { ...auth, schema: { summary: "The import template", description: "The CSV header row of the import template. Aliases are also accepted (Q-23).", tags: ['contacts'], response: { 200: CsvFileResponse } } }, () =>
+    ({ fileName: 'hrdb-import-template.csv', csv: importer.importTemplate(), rowCount: 0 }));
+
+  app.post('/contacts/import/preview', { ...auth, bodyLimit: IMPORT_BODY_LIMIT, schema: { summary: "Preview a CSV import", description: "Reads and validates the file (at most 5,000 rows), then runs the import in a transaction that is rolled back, so each row's outcome is exactly what a commit would do now: new, invalid (with the column and the rule, never the value), duplicate in the file (the first row wins, Q-24) or already in HRDB (Q-26, nothing about the existing contact). Nothing is saved. Rate-limited per user (Q-27).", tags: ['contacts'], body: importer.ImportPreviewBody, response: { 200: importer.ImportPreviewResponse } } }, async (req) => {
+    // Stage 7 (F-09): counted first, in its own committed transaction (the preview is rolled back).
+    await importer.takeImportAllowance((fn) => req.withUserTransaction(fn), req.auth?.userId ?? '');
+    return req.withActor((tx, actor) => importer.previewImport(tx, actor, req.body), DRY_RUN);
+  });
+
+  app.post('/contacts/import', { ...auth, bodyLimit: IMPORT_BODY_LIMIT, schema: { summary: "Commit a CSV import", description: "Imports the valid, new rows and skips the rest (Q-25), in one transaction: if anything unexpected fails, nothing is imported. Send the preview's `token` (a changed file is refused) and an `importKey` generated once per import: a retry of the same file with the same key returns the first result and imports nothing again; the same key with a different file is refused (409 `import_key_conflict`, nothing imported). Records an upload and an audit event. There is no undo (Q-48).", tags: ['contacts'], body: importer.ImportCommitBody, response: { 200: importer.ImportCommitResponse } } }, async (req) => {
+    await importer.takeImportAllowance((fn) => req.withUserTransaction(fn), req.auth?.userId ?? '');
+    return req.withActor((tx, actor) => importer.commitImport(tx, actor, req.body));
+  });
+
   app.get('/contacts/:id', { ...auth, schema: { summary: "Get a contact", description: "404 if it does not exist or the caller may not see it.", tags: ['contacts'], params: IdParams, response: { 200: ContactResponse } } }, (req) =>
     req.withActor((tx, actor) => contacts.getContact(tx, actor, req.params.id), READ));
 
@@ -52,12 +93,22 @@ export const apiRoutes: FastifyPluginAsync = async (root) => {
     reply.status(201).send(await req.withActor((tx, actor) => contacts.createContact(tx, actor, req.body))));
 
   // The body schema is the widest one (EDs/admins); the service narrows it to the member fields (C2).
-  app.patch('/contacts/:id', { ...auth, schema: { summary: "Edit a contact", description: "C2: members may change status, followUpDate, notes, interviewMode, hrCount, transport, internship and address; EDs and admins may also change hrName, company, phone and email. The owner changes only through reassign.", tags: ['contacts'], params: IdParams, body: StaffContactPatchBody, response: { 200: ContactResponse } } }, (req) =>
+  app.patch('/contacts/:id', { ...auth, schema: { summary: "Edit a contact", description: "C2: members may change status, followUpDate, notes, interviewMode, hrCount, transport, internship and address; EDs and admins may also change hrName, company, phone and email. The owner changes only through reassign. Send the contact's `version` as last read: if it changed since, nothing is saved and the answer is 409 `version_conflict` (reload, then edit again). Only an admin may set or clear Blacklisted (Q-3).", tags: ['contacts'], params: IdParams, body: StaffContactPatchBody, response: { 200: ContactResponse } } }, (req) =>
     req.withActor((tx, actor) => contacts.updateContact(tx, actor, req.params.id, req.body)));
 
   // D3: reassignment stays a separate POST action.
   app.post('/contacts/:id/reassign', { ...auth, schema: { summary: "Reassign a contact", description: "C3: EDs reassign within their own team to active members (never to themselves or another ED); admins to any active member or ED. Members cannot reassign.", tags: ['contacts'], params: IdParams, body: ContactReassignBody, response: { 200: ContactResponse } } }, (req) =>
     req.withActor((tx, actor) => contacts.reassignContact(tx, actor, req.params.id, req.body.ownerId)));
+
+  app.post('/contacts/:id/delete', { ...auth, schema: { summary: "Delete a contact (ED, admin)", description: "A soft deletion: the contact and its history are kept but hidden from everyone, and its phone and email are free again (Q-5). EDs delete their own team's contacts; admins any. Never a Blacklisted contact (Q-4). A reason is required (Q-50), and the `version` last read (D-3). Recorded in the audit log.", tags: ['contacts'], params: IdParams, body: lifecycle.ContactDeleteBody, response: { 200: lifecycle.ContactDeleteResponse } } }, (req) =>
+    req.withActor((tx, actor) => lifecycle.deleteContact(tx, actor, req.params.id, req.body)));
+
+  app.post('/contacts/:id/restore', { ...auth, schema: { summary: "Restore a deleted contact (admin)", description: "Q-5. Refused (409 `restore_conflict`) while an active contact has the same phone or email. Recorded in the audit log. Stage 7: a contact is restored only to an active member or ED; when its old owner is not one any more the restore is refused (409 `restore_owner_inactive`) unless `ownerId` names a new owner, who then receives it in the same step (422 `invalid_owner` if that user cannot own contacts).", tags: ['contacts'], params: IdParams, body: lifecycle.ContactRestoreBody, response: { 200: ContactResponse } } }, (req) =>
+    req.withActor((tx, actor) => lifecycle.restoreContact(tx, actor, req.params.id, req.body)));
+
+  // --- audit log (Stage 4, admin) ---------------------------------------------------------------
+  app.get('/audit-log', { ...auth, schema: { summary: "Audit log (admin)", description: "Administrative actions, newest first: user, team and pitch changes and contact deletions (written by the database), transfers, handovers, exports, imports and admin replacements. Who and when are stamped by the database. Never contains credentials, sign-in identities or contacts' HR details.", tags: ['audit'], querystring: audit.AuditListQuery, response: { 200: audit.AuditListResponse } } }, (req) =>
+    req.withActor((tx, actor) => audit.listAuditEvents(tx, actor, req.query), READ));
 
   // --- users (B5 stage 3: filters, pagination, response schemas) -----------------------------
   // Visibility is RLS: member self, ED their team, admin everyone. The response schema has no

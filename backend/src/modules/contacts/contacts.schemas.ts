@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { ActorRef } from '../../authz/labels.js';
 import { PageMeta, pageParams, queryBoolean } from '../../lib/listing.js';
 import type { Role } from '../../authz/actor.js';
+import { MAX_PHONE_INPUT, normalizeIndianPhone, PHONE_MESSAGES } from '../../lib/phone.js';
 
 /**
  * Request bodies for contacts. Every object is STRICT: an unknown key (owner_id, createdBy,
@@ -14,13 +15,33 @@ export const CONTACT_STATUSES = [
   'Called declined', 'Emailed declined', 'Wrong number', 'Not reachable', 'Blacklisted',
 ] as const;
 
+/**
+ * D-1, Q-7: a phone is normalised to its canonical 10 digits BEFORE anything else sees it, so
+ * validation, the duplicate check (unique index on the digits) and storage all use one form.
+ * An invalid or ambiguous number is a 400 with a reason; it is never stored as typed.
+ */
+const phone = z
+  .string()
+  .max(MAX_PHONE_INPUT)
+  .transform((value, ctx) => {
+    const r = normalizeIndianPhone(value);
+    if (r.ok) return r.value;
+    ctx.issues.push({ code: 'custom', message: PHONE_MESSAGES[r.reason], input: value });
+    return z.NEVER;
+  })
+  .describe('An Indian number: 10 digits, optionally with +91 or a leading 0; spaces, brackets, dots and dashes are ignored. Stored and returned as the canonical 10 digits.');
+
+/** D-3: the version the client read (contact.version); a stale one is 409 version_conflict. */
+const version = z.number().int().min(1).max(2_147_483_647)
+  .describe('The `version` of the contact as the client last read it. If the contact changed since, the edit is refused with 409 `version_conflict`.');
+
 const text = (max: number) => z.string().trim().min(1).max(max);
 
-/** Every editable contact field, with the database's limits. */
-const FIELD = {
+/** Every editable contact field, with the database's limits (also used by the Stage 4 import). */
+export const FIELD = {
   hrName: text(150),
   company: text(200),
-  phone: z.string().trim().min(5).max(30).regex(/^[+0-9 ().-]+$/, { error: 'must contain only digits, spaces and + ( ) - .' }),
+  phone,
   email: z.string().trim().toLowerCase().pipe(z.email().max(255)).nullable(),
   interviewMode: z.enum(['Online', 'Offline']).nullable(),
   hrCount: z.number().int().min(1).max(10_000),
@@ -51,11 +72,13 @@ export const ContactCreateBody = z.strictObject({
 export type ContactStatus = (typeof CONTACT_STATUSES)[number];
 export type ContactCreateInput = z.output<typeof ContactCreateBody>;
 
-const nonEmpty = { error: 'at least one field is required' };
+const nonEmpty = { error: 'at least one field to change is required (besides version)' };
+const hasChange = (v: Record<string, unknown>) => Object.keys(v).some((k) => k !== 'version');
 
 /** C2: the only fields a member may change. */
 export const MemberContactPatchBody = z
   .strictObject({
+    version,
     status: FIELD.status.optional(),
     followUpDate: FIELD.followUpDate.optional(),
     notes: FIELD.notes.optional(),
@@ -65,11 +88,12 @@ export const MemberContactPatchBody = z
     internship: FIELD.internship.optional(),
     address: FIELD.address.optional(),
   })
-  .refine((v) => Object.keys(v).length > 0, nonEmpty);
+  .refine(hasChange, nonEmpty);
 
 /** EDs and admins may also change the identifying fields. */
 export const StaffContactPatchBody = z
   .strictObject({
+    version,
     status: FIELD.status.optional(),
     followUpDate: FIELD.followUpDate.optional(),
     notes: FIELD.notes.optional(),
@@ -83,7 +107,7 @@ export const StaffContactPatchBody = z
     phone: FIELD.phone.optional(),
     email: FIELD.email.optional(),
   })
-  .refine((v) => Object.keys(v).length > 0, nonEmpty);
+  .refine(hasChange, nonEmpty);
 
 export type ContactPatchInput = z.output<typeof StaffContactPatchBody>;
 
@@ -175,6 +199,8 @@ export const ContactResponse = z.object({
   creator: ActorRef,
   createdAt: z.iso.datetime(),
   updatedAt: z.iso.datetime(),
+  /** D-3: send back on PATCH; changes on every update (migration 0008). */
+  version: z.number().int().min(1),
 });
 
 export const ContactListResponse = z.object({ items: z.array(ContactResponse), page: PageMeta });

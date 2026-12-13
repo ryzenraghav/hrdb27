@@ -77,9 +77,26 @@ describe('translateDbError', () => {
     expect(translateDbError(dbError(code, 'x'))).toMatchObject({ statusCode, code: errCode });
   });
 
-  it.each(['40001', '57014', '08006', '42P01', 'XX000'])('%s stays a 500', (code) => {
+  // Stage 7 (lock timeout): 40001 and 57014 were listed here as 500s; the Stage 7 brief requires a
+  // meaningful, retryable response for them instead (EXPECTED DIFFERENCE, see the Stage 7 report).
+  it.each(['08006', '42P01', 'XX000'])('%s stays a 500', (code) => {
     expect(translateDbError(dbError(code, 'x'))).toBeNull();
   });
+
+  it.each(['55P03', '57014', '40P01', '40001'])('%s is a retryable 503 database_busy with Retry-After, no detail (Stage 7)', (code) => {
+    const e = translateDbError(dbError(code, 'canceling statement due to lock timeout on relation contacts'));
+    expect(e).toMatchObject({ statusCode: 503, code: 'database_busy', retryAfterSeconds: 2 });
+    expect(e!.message).not.toMatch(/contacts|relation|statement|lock timeout/);
+  });
+
+  it('22021 (a NUL character) is 422 invalid_value, not a 500 (Stage 7, F-13)', () => {
+    expect(translateDbError(dbError('22021', 'invalid byte sequence for encoding "UTF8": 0x00'))).toMatchObject({ statusCode: 422, code: 'invalid_value' });
+  });
+
+  it.each([['HRD07', 'replacement_owns_contacts'], ['HRD08', 'owner_not_eligible'], ['HRD09', 'restore_owner_inactive']])(
+    '%s (migration 0011) is 409 %s', (code, errCode) => {
+      expect(translateDbError(dbError(code, 'x'))).toMatchObject({ statusCode: 409, code: errCode });
+    });
 });
 
 describe('error handler responses for database errors', () => {

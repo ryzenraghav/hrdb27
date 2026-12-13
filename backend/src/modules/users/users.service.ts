@@ -5,6 +5,7 @@ import { assertCan } from '../../authz/policy.js';
 import type { TxClient } from '../../db/transaction.js';
 import { ConflictError, ForbiddenError, NotFoundError, UnprocessableError } from '../../lib/httpErrors.js';
 import { escapeLike, PageMeta, pageMeta, pageParams, queryBoolean } from '../../lib/listing.js';
+import { recordAuditEvent } from '../audit/audit.service.js';
 import { assertEdTeamConsistency } from '../teams/teams.service.js';
 
 /**
@@ -273,8 +274,10 @@ export const AdminReplacementResponse = z.object({ outgoing: UserResponse, repla
  * record shows who they were; 0006 revokes their sessions). The database (0007) checks at COMMIT
  * that exactly two active admins remain; if anything fails, nothing changes.
  *
- * Both rows are locked FOR UPDATE in id order before they are checked, so two replacements of the
- * same admin cannot both succeed: the second waits, then finds the outgoing admin inactive.
+ * The actor's, the outgoing admin's and the replacement's rows are locked FOR UPDATE in id order
+ * before they are checked, so two replacements of the same admin cannot both succeed (the second
+ * waits, then finds the outgoing admin inactive), and neither can two admins replacing each other
+ * (the second waits, then finds that its own actor is no longer an active admin).
  */
 export async function replaceAdmin(
   tx: TxClient, actor: Actor, input: AdminReplacementInput,
@@ -288,11 +291,20 @@ export async function replaceAdmin(
   if (outgoingId === replacementId) {
     throw new UnprocessableError('invalid_replacement', 'The replacement must be a different user from the outgoing admin');
   }
+  // Stage 6 (F-04): lock the ACTING admin's row as well, with the outgoing and the replacement, in
+  // one statement and in id order (so two replacements always take their common rows in the same
+  // order and cannot deadlock). Two admins replacing each other at the same moment then share two
+  // rows: the second waits for the first, and afterwards finds that it is no longer an active
+  // admin. Migration 0010's trigger repeats the actor check in the database.
   const { rows } = await tx.query<UserRow & { leads_team: string | null }>(
     `SELECT ${SELECT_LIST}, (SELECT t.id::text FROM public.teams t WHERE t.ed_id = u.id) AS leads_team
        FROM public.users u WHERE u.id = ANY($1::uuid[]) ORDER BY u.id FOR UPDATE`,
-    [[outgoingId, replacementId]],
+    [[actor.userId, outgoingId, replacementId]],
   );
+  const self = rows.find((r) => r.id === actor.userId);
+  if (self === undefined || self.role !== 'admin' || !self.is_active) {
+    throw new ForbiddenError('actor_not_active_admin', 'You are no longer an active admin; nothing was changed');
+  }
   const outgoing = rows.find((r) => r.id === outgoingId);
   const replacement = rows.find((r) => r.id === replacementId);
   if (outgoing === undefined || replacement === undefined) throw new NotFoundError('not_found', 'User not found');
@@ -304,6 +316,16 @@ export async function replaceAdmin(
       'invalid_replacement',
       'The replacement must be an active member, or an active ED who leads no team',
     );
+  }
+  // Q-51 (Stage 7): an admin owns no contacts, so the replacement must own none. Deleted contacts are
+  // invisible here; migration 0011's trigger refuses those too (HRD07 -> the same 409).
+  const owned = await tx.query<{ owns: boolean }>(
+    'SELECT EXISTS (SELECT 1 FROM public.contacts c WHERE c.owner_id = $1) AS owns',
+    [replacementId],
+  );
+  if (owned.rows[0]?.owns === true) {
+    throw new ConflictError('replacement_owns_contacts',
+      'This user owns contacts and cannot become an admin (Q-51); hand their contacts over first');
   }
 
   const promoted = await tx.query<UserRow>(
@@ -317,5 +339,12 @@ export async function replaceAdmin(
   );
   if (promoted.rows[0] === undefined || retired.rows[0] === undefined) throw new NotFoundError('not_found', 'User not found');
   if (replacement.team_id !== null) await assertEdTeamConsistency(tx, { userIds: [replacementId], teamIds: [replacement.team_id] });
+  // Stage 4: one event that ties the two user.updated rows (written by the users trigger) together.
+  await recordAuditEvent(tx, { action: 'user.admin_replaced', entityType: 'user' }, replacementId, {
+    outgoing_admin_id: outgoingId,
+    replacement_user_id: replacementId,
+    replacement_previous_role: replacement.role,
+    replacement_previous_team_id: replacement.team_id,
+  });
   return { outgoing: toUser(retired.rows[0]), replacement: toUser(promoted.rows[0]) };
 }
