@@ -1,4 +1,4 @@
-# SHA-256 checksums of the HRDB migration and rollback files (6 + 6).
+# SHA-256 checksums of the HRDB migration and rollback files (6 + 6, then 2 + 2 for 0012 and 0013).
 # Format: GNU coreutils sha256sum binary mode ("<64 hex digits> *<path>"), paths relative to the repository root.
 # Verify from the repository root:  sha256sum -c db/CHECKSUMS.sha256
 # Computed from the files on disk on 2026-12-11. The 0005/0006 values also appear in db/plans/20261211_apply_0005_0006.md.
@@ -15,3 +15,9 @@ b9daf65910dfc36eb9e4da30754ab74013c6f3819fb7cb6d2193c32ef5706231 *db/rollback/20
 94d9d9ba08fdd5095ff06bdddf049dec1b59d6d7eb7e7ec43c585c911ee80bf1 *db/rollback/20261211_0004_write_policies.down.sql
 df1171eb3b40ad4089f86617301044eb6e1a20b5ffec874a18c325f64c8d1d4f *db/rollback/20261211_0005_contact_ownership_rules.down.sql
 67d55406f68851530a92d1b255516d9dc6100eedb015c72e9d81b269ca3d27b3 *db/rollback/20261211_0006_revoke_sessions_on_deactivation.down.sql
+# 0012 (M-1) and 0013 (Q-15), approved for implementation 2026-12-14 and pinned on 2026-12-14. NOT applied to any
+# kept database. 0007-0011 are not pinned here (Stage 8 gate G6, a separate approval).
+defe37becd05c1a694dd148e75fc06404e8bee905153de2c2cc0c88b630ac584 *db/migrations/20261214_0012_hr_pitch_admin_writes.sql
+0249b896a0e3a7e1989d3fa3dfa2632ecb9855e8b71e7ab67c03e1ad3b97e552 *db/rollback/20261214_0012_hr_pitch_admin_writes.down.sql
+f43f82efdf1f17555be1a4be5e137b69b3207b42832a8238191634ab5c32a225 *db/migrations/20261214_0013_deactivation_requires_handover.sql
+3e1236ca20d44b0506b7ad53bd31a30ea68e93a51c7b7ea5c46e16630c97dcac *db/rollback/20261214_0013_deactivation_requires_handover.down.sql
