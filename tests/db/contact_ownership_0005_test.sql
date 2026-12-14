@@ -110,7 +110,7 @@ SELECT pg_temp.chk('M0 guard body, marker and insert policy are exactly the revi
 -- With 0011 applied (it wraps each identity helper call in the policies in a sub-select, nothing else; the
 -- migration checks the round trip), they must equal the reviewed 0011 state.
 SELECT pg_temp.chk('I1 16 policies (18 with 0009); the others identical to hrdb27 before 0005 (or to the reviewed 0009 or 0011 state)', :'pin_policy_count' = CASE :'pin_has0009' WHEN 't' THEN '18' ELSE '16' END
-  AND :'pin_other_policies' = CASE WHEN :'pin_has0011' THEN '72ef2859b9bae4d900f42cbc86177652' WHEN :'pin_has0009' THEN '3c1eb3b8e0da54af034663cbf6b0e412' ELSE '354e048476487cdab317f9b57e9aa939' END, 'md5 ' || :'pin_other_policies');
+  AND :'pin_other_policies' = CASE WHEN :'pin_has0012' THEN '3d8731a3712fc5b57fc63250835f2c2b' WHEN :'pin_has0011' THEN '72ef2859b9bae4d900f42cbc86177652' WHEN :'pin_has0009' THEN '3c1eb3b8e0da54af034663cbf6b0e412' ELSE '354e048476487cdab317f9b57e9aa939' END, 'md5 ' || :'pin_other_policies');
 SELECT pg_temp.chk('I2 every other function in public and hrdb_auth identical (body, definer, path, ACL, owner) (or the reviewed 0011 state)',
   :'pin_other_functions' = CASE WHEN :'pin_has0011' THEN '57df9d178a239afb875be85c57148ab8' ELSE '46f76cdd1ad31b2d80dfdff0aef0c5e1' END, 'md5 ' || :'pin_other_functions');
 SELECT pg_temp.chk('I3 every other trigger identical, and enabled as before', :'pin_other_triggers' = 'e5fd8ea50dc0a50a72f0544999f5117b',

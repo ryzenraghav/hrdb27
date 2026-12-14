@@ -8,12 +8,15 @@
 #   R  the restored copy is live's state: 0005+0006, empty;
 #   P  deploy/sql/provision_hrdb_login.sql (and its refusal when repeated);
 #   O  each migration refuses to run before its predecessor (tried inside a rolled-back transaction);
-#   A  0007, 0008, 0009, 0010, 0011 applied in order with --single-transaction -v ON_ERROR_STOP=1;
+#   A  0007, 0008, 0009, 0010, 0011, 0012, 0013 applied in order with --single-transaction -v ON_ERROR_STOP=1
+#      (0012 M-1 and 0013 Q-15 added 2026-12-14), and re-applying each of 0011-0013 is refused;
 #   V  deploy/sql/verify_release.sql (read-only) passes;
 #   B  a backup of the released database is verified by scripts/db/verify_backup.sh (restore included);
 #   S  the backend, built for production, starts against it (role checks, health, sign-in pool, no-store);
-#   K  rolling 0011 back and re-applying it leaves a database that passes verification again;
-#   F  the full rollback chain 0011 -> 0007 returns the exact pre-0007 schema, and 0007-0011 re-apply.
+#   K  the rollback order is enforced (0011's and 0012's rollbacks refuse while a later migration is
+#      applied); rolling 0013, 0012 and 0011 back returns the exact 0011 and pre-0011 schemas, and
+#      re-applying 0011-0013 leaves a database that passes verification again;
+#   F  the full rollback chain 0013 -> 0007 returns the exact pre-0007 schema, and 0007-0013 re-apply.
 # Runs on Windows (Git Bash) and on Linux (PGBIN=/usr/lib/postgresql/19/bin; see deploy/rehearsal/).
 # Environment: PGBIN, PORT (default 5475), APP_PORT (default 3975), WORK, KEEP=1, SHOWFAIL=1.
 set -u
@@ -46,6 +49,8 @@ M7=$M/20261212_0007_two_active_admins.sql; M8=$M/20261213_0008_contact_integrity
 M9=$M/20261213_0009_audit_and_contact_lifecycle.sql; M10=$M/20261213_0010_concurrency_and_ownership_guards.sql
 M11=$M/20261213_0011_identity_and_integrity_hardening.sql
 R11=db/rollback/20261213_0011_identity_and_integrity_hardening.down.sql
+M12=$M/20261214_0012_hr_pitch_admin_writes.sql; M13=$M/20261214_0013_deactivation_requires_handover.sql
+R12=db/rollback/20261214_0012_hr_pitch_admin_writes.down.sql; R13=db/rollback/20261214_0013_deactivation_requires_handover.down.sql
 PROV=deploy/sql/provision_hrdb_login.sql; VERIFY=deploy/sql/verify_release.sql
 
 # Stops the rehearsal backend: on Windows, killing the bash job does not reach node, so find the
@@ -109,8 +114,16 @@ step 7 "$M7" "$M8"
 step 8 "$M8" "$M9"
 step 9 "$M9" "$M10"
 step 10 "$M10" "$M11"
-step 11 "$M11" ""
-apply "$M11"; check A12 "re-applying 0011 is refused" "$(ok "$( [ $RC -ne 0 ] && echo "$OUT" | grep -q 'applied already' && echo y)")"
+step 11 "$M11" "$M12"
+S11=$(schema)
+step 12 "$M12" "$M13"
+S12=$(schema)
+step 13 "$M13" ""
+S13=$(schema)
+apply "$M11"; check AR11 "re-applying 0011 is refused" "$(ok "$( [ $RC -ne 0 ] && echo "$OUT" | grep -q 'applied already' && echo y)")"
+apply "$M12"; check AR12 "re-applying 0012 is refused" "$(ok "$( [ $RC -ne 0 ] && echo "$OUT" | grep -q 'applied already' && echo y)")"
+apply "$M13"; check AR13 "re-applying 0013 is refused" "$(ok "$( [ $RC -ne 0 ] && echo "$OUT" | grep -q 'applied already' && echo y)")"
+check AR "the refused re-applications changed nothing" "$(ok "$( [ "$(schema)" = "$S13" ] && echo y)")"
 
 # ---- V. Read-only release verification -------------------------------------------------------------
 OUT=$(PGOPTIONS='-c default_transaction_read_only=on' pg -U postgres -d hrdb27 -At -v expect_seed=off -f "$VERIFY" 2>&1 | tr -d '\r'); RC=$?
@@ -132,7 +145,7 @@ PGOPTIONS='-c default_transaction_read_only=on' pg -U postgres -d hrdb27 -At -f 
   -f db/evidence/baseline/inventory.sql -f scripts/db/data_digest.sql > "$WORK/bk/released.dump.expect"
 OUT=$(BACKUP="$WORK/bk/released.dump" EXPECT="$WORK/bk/released.dump.expect" PORT=$((PORT - 1)) WORK="$WORK/bk/verify" \
   PGPASSFILE="$WORK/bk/pgpass" bash scripts/db/verify_backup.sh 2>&1)
-check B1 "a backup of the released (0011) database is verified by verify_backup.sh, restore included" "$(ok "$(echo "$OUT" | grep -q 'VERIFY|OK' && echo y)")"
+check B1 "a backup of the released (0013) database is verified by verify_backup.sh, restore included" "$(ok "$(echo "$OUT" | grep -q 'VERIFY|OK' && echo y)")"
 
 # ---- S. The production build of the backend against the released database -------------------------
 APP="$WORK/app"; mkdir -p "$APP"
@@ -166,30 +179,36 @@ OUT="$H"
 check S4 "a state-changing request from another origin is refused" "$(ok "$(echo "$H" | grep -q '^HTTP/1.1 403' && echo y)")"
 stop_app
 
-# ---- K. Rollback of 0011 and re-apply --------------------------------------------------------------
+# ---- K. Rollback order, rollback of 0013, 0012, 0011, and re-apply ----------------------------------
+apply "$R11"; check K1 "the 0011 rollback refuses while 0012/0013 are applied; nothing changed" "$(ok "$( [ $RC -ne 0 ] && [ "$(schema)" = "$S13" ] && echo y)")"
+apply "$R12"; check K2 "the 0012 rollback refuses while 0013 is applied; nothing changed" \
+  "$(ok "$( [ $RC -ne 0 ] && echo "$OUT" | grep -q 'migration 0013 is applied' && [ "$(schema)" = "$S13" ] && echo y)")"
+apply "$R13"; check K3 "the 0013 rollback runs and returns exactly the 0012 schema" "$(ok "$( [ $RC -eq 0 ] && [ "$(schema)" = "$S12" ] && echo y)")"
+apply "$R12"; check K4 "the 0012 rollback runs and returns exactly the 0011 schema" "$(ok "$( [ $RC -eq 0 ] && [ "$(schema)" = "$S11" ] && echo y)")"
 apply "$R11"
-check K1 "the 0011 rollback runs (no audit rows carry a session yet)" "$(ok "$( [ $RC -eq 0 ] && echo y)")"
-apply "$M11"
+check K5 "the 0011 rollback runs (no audit rows carry a session yet)" "$(ok "$( [ $RC -eq 0 ] && echo y)")"
+KOK=y; for m in "$M11" "$M12" "$M13"; do apply "$m"; [ $RC -eq 0 ] || { KOK=""; break; }; done
 OUT2=$(PGOPTIONS='-c default_transaction_read_only=on' pg -U postgres -d hrdb27 -At -v expect_seed=off -f "$VERIFY" 2>&1 | tr -d '\r')
-check K2 "0011 re-applies and the release verification passes again" "$(ok "$( [ $RC -eq 0 ] && echo "$OUT2" | grep -q '^RELEASE|VERDICT|OK' && echo y)")"
+check K6 "0011, 0012 and 0013 re-apply, the schema equals the first release exactly, and the release verification passes again" \
+  "$(ok "$( [ -n "$KOK" ] && [ "$(schema)" = "$S13" ] && echo "$OUT2" | grep -q '^RELEASE|VERDICT|OK' && echo y)")"
 
-# ---- F. Full rollback chain (Stage 8.1): 0011 -> 0010 -> 0009 -> 0008 -> 0007, each refusal-free on an
-# empty database, ending byte-identical (schema dump) to the state before 0007 was applied. ----------
+# ---- F. Full rollback chain (Stage 8.1): 0013 -> 0012 -> 0011 -> 0010 -> 0009 -> 0008 -> 0007, each
+# refusal-free on an empty database, ending byte-identical (schema dump) to the state before 0007. -------
 R10=db/rollback/20261213_0010_concurrency_and_ownership_guards.down.sql
 R9=db/rollback/20261213_0009_audit_and_contact_lifecycle.down.sql
 R8=db/rollback/20261213_0008_contact_integrity.down.sql
 R7=db/rollback/20261212_0007_two_active_admins.down.sql
-apply "$R10"; check F1 "the 0010 rollback refuses while 0011 is applied" "$(ok "$( [ $RC -ne 0 ] && echo y)")"
+apply "$R10"; check F1 "the 0010 rollback refuses while 0011-0013 are applied" "$(ok "$( [ $RC -ne 0 ] && echo y)")"
 n=2; FOK=y
-for r in "$R11" "$R10" "$R9" "$R8" "$R7"; do
+for r in "$R13" "$R12" "$R11" "$R10" "$R9" "$R8" "$R7"; do
   apply "$r"; check "F$n" "$(basename "$r") runs" "$(ok "$( [ $RC -eq 0 ] && echo y)")"; [ $RC -eq 0 ] || FOK=""; n=$((n + 1))
 done
-check F7 "after the full rollback the schema is identical to the state before 0007 (pg_dump --schema-only)" \
+check F9 "after the full rollback the schema is identical to the state before 0007 (pg_dump --schema-only)" \
   "$(ok "$( [ -n "$FOK" ] && [ "$(schema)" = "$S0" ] && echo y)")"
-for m in "$M7" "$M8" "$M9" "$M10" "$M11"; do apply "$m"; [ $RC -eq 0 ] || break; done
+for m in "$M7" "$M8" "$M9" "$M10" "$M11" "$M12" "$M13"; do apply "$m"; [ $RC -eq 0 ] || break; done
 OUT2=$(PGOPTIONS='-c default_transaction_read_only=on' pg -U postgres -d hrdb27 -At -v expect_seed=off -f "$VERIFY" 2>&1 | tr -d '\r')
-check F8 "0007-0011 re-apply after the full rollback and the release verification passes" \
-  "$(ok "$( [ $RC -eq 0 ] && echo "$OUT2" | grep -q '^RELEASE|VERDICT|OK' && echo y)")"
+check F10 "0007-0013 re-apply after the full rollback, the schema equals the first release, and the release verification passes" \
+  "$(ok "$( [ $RC -eq 0 ] && [ "$(schema)" = "$S13" ] && echo "$OUT2" | grep -q '^RELEASE|VERDICT|OK' && echo y)")"
 
 echo "STAGE8|end $(date '+%Y-%m-%d %H:%M:%S')|$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

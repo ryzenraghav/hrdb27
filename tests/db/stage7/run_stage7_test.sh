@@ -26,7 +26,8 @@
 #      concurrent sessions, the sliding window (no permanent block), per-user buckets, bad arguments.
 #   A  audit: application rows carry the verified session; denied sign-ins (Q-35); atomicity both ways.
 #   X  hrdb_app's and hrdb_login's privileges after 0011.
-#   T  the existing DB suites on a clean copy with 0005-0011 applied (superuser SET ROLE path).
+#   T  the existing DB suites on a clean copy with 0005-0011 applied (superuser SET ROLE path), and
+#      again (T13) with 0012 and 0013 applied too (2026-12-14; their own tests: tests/db/m1_q15).
 
 set -u
 REPO=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -44,6 +45,8 @@ M0011=db/migrations/20261213_0011_identity_and_integrity_hardening.sql
 R0009=db/rollback/20261213_0009_audit_and_contact_lifecycle.down.sql
 R0010=db/rollback/20261213_0010_concurrency_and_ownership_guards.down.sql
 R0011=db/rollback/20261213_0011_identity_and_integrity_hardening.down.sql
+M0012=db/migrations/20261214_0012_hr_pitch_admin_writes.sql
+M0013=db/migrations/20261214_0013_deactivation_requires_handover.sql
 WORK=${WORK:-$(mktemp -d)}
 unset PGPASSWORD PGOPTIONS PGHOST PGPORT PGUSER PGDATABASE PSQLRC PGSERVICE
 PASS=0; FAIL=0
@@ -528,6 +531,26 @@ for t in "admin_invariant_0007_test.sql -v mode=applied" "contact_ownership_0005
   [ -n "${SHOWFAIL:-}" ] && echo "$OUT" | grep -E 'FAIL|ERROR' | head -20
 done
 check T9 "the suites left no users or contacts behind" "$(ok "$( [ "$(q s_suite "SELECT count(*) FROM users")$(q s_suite "SELECT count(*) FROM contacts")" = 00 ] && echo y)")"
+
+# ---- T13. The same suites with 0012 (M-1) and 0013 (Q-15) applied too --------------------------------
+newdb s_suite13 "${ALL[@]}" "$M0011" "$M0012" "$M0013"
+for t in "admin_invariant_0007_test.sql -v mode=applied" "contact_ownership_0005_test.sql -v mode=applied" \
+         "session_revocation_0006_test.sql -v mode=applied" "write_policies_applied_test.sql"; do
+  set -- $t
+  OUT=$(pg -U postgres -d s_suite13 -f "tests/db/$1" "${@:2}" 2>&1)
+  V=$(echo "$OUT" | grep -oE 'VERDICT\|[^ ]*.*' | tail -1)
+  [ -n "$V" ] || V="no verdict: $(echo "$OUT" | grep -m1 -E 'ERROR' | cut -c1-200)"
+  check "T13:$1" "$1 ${*:2} on 0013: $V" "$( { echo "$V" | grep -qE 'VERDICT\|(all|0 of)'; } && echo 0 || echo 1)"
+  [ -n "${SHOWFAIL:-}" ] && echo "$OUT" | grep -E 'FAIL|ERROR' | head -20
+done
+check T13-9 "the suites left no users or contacts behind on 0013" "$(ok "$( [ "$(q s_suite13 "SELECT count(*) FROM users")$(q s_suite13 "SELECT count(*) FROM contacts")" = 00 ] && echo y)")"
+FX=$(q s_suite13 "SELECT string_agg(n.nspname || '.' || p.proname, ', ' ORDER BY 1) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname IN ('public','hrdb_auth') AND p.prosecdef AND has_function_privilege('hrdb_app', p.oid, 'EXECUTE')")
+FL=$(q s_suite13 "SELECT string_agg(n.nspname || '.' || p.proname, ', ' ORDER BY 1) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname IN ('public','hrdb_auth') AND has_function_privilege('hrdb_login', p.oid, 'EXECUTE') AND p.prosecdef")
+OUT="$FX / $FL"
+check T13-X "on 0013 hrdb_app may also run contacts_owned_counts (not the trigger function); hrdb_login is unchanged" \
+  "$(ok "$(echo "$FX" | grep -q 'public.contacts_owned_counts' && ! echo "$FX" | grep -q 'users_deactivate_owns_no_contacts\|login_google' && [ "$FL" = "hrdb_auth.login_google, hrdb_auth.record_sign_in_denied" ] && echo y)")"
 
 echo "STAGE7|end $(date '+%Y-%m-%d %H:%M:%S')|$PASS passed, $FAIL failed"
 [ "$FAIL" -eq 0 ]

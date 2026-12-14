@@ -61,8 +61,9 @@ The order is fixed by the migrations' own dependency checks, which the rehearsal
 | 3 | Role `hrdb_app` | **G1** | `CREATE ROLE hrdb_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;` then `\password hrdb_app` | — |
 | 4 | Restore the verified laptop backup (schema at 0006, no rows) | **G1** | `pg_restore -d hrdb27 --single-transaction --exit-on-error <backup>.dump`, after `sha256sum -c` | `deploy/sql/verify_release.sql` reports 0005/0006 only |
 | 5 | Role `hrdb_login` | **G1** | `psql -X -d hrdb27 --single-transaction -v ON_ERROR_STOP=1 -f deploy/sql/provision_hrdb_login.sql`, then `\password hrdb_login` | NOTICE `hrdb_login created` |
-| 6 | Migrations 0007, 0008, 0009, 0010, 0011, one at a time | **G1** | `psql -X -d hrdb27 --single-transaction -v ON_ERROR_STOP=1 -f db/migrations/<file>` | Each prints its post-check NOTICE. Any error stops everything (nothing from that file is applied). |
-| 7 | Release verification (read-only) | — | `PGOPTIONS='-c default_transaction_read_only=on' psql -X -d hrdb27 -At -v expect_seed=off -f deploy/sql/verify_release.sql` | `RELEASE\|VERDICT\|OK` |
+| 5a | Check the migration files before applying them | **G1** | From the repository root: `sha256sum -c db/CHECKSUMS.sha256` (pins 0001–0006, 0012, 0013 and their rollbacks); for 0007–0011, compare `sha256sum` with the values recorded in `db/plans/20261213_stage8_live_pilot_release.md` until gate G6 pins them | Every line `OK`; any mismatch stops the release |
+| 6 | Migrations 0007, 0008, 0009, 0010, 0011, 0012, 0013, one at a time, in this order | **G1** | `psql -X -d hrdb27 --single-transaction -v ON_ERROR_STOP=1 -f db/migrations/<file>` | Each prints its post-check NOTICE. Any error stops everything (nothing from that file is applied). Each refuses to run before its predecessor and refuses to run twice. 0012 (M-1) makes HR pitch writes Admin-only; 0013 (Q-15) refuses deactivating a user who owns contacts. |
+| 7 | Release verification (read-only) | — | `PGOPTIONS='-c default_transaction_read_only=on' psql -X -d hrdb27 -At -v expect_seed=off -f deploy/sql/verify_release.sql` | `RELEASE\|VERDICT\|OK` (32 checks). It requires 0013: a database stopped at 0011 fails the 0012/0013 checks by design. |
 | 8 | Backup after migrations | — | `hrdb-backup.sh`; copy off-host | SHA-256 recorded |
 | 9 | Seed, with the real inputs (yours, outside the repository) | **G2** | `db/seed/README.md` steps 7–12 (`hrdb_seed` provision, dry run, live run, removal) | `verify_release.sql -v expect_seed=on`: 6 teams, 6 EDs, 84 members, 2 admins |
 | 10 | Backup after the seed | — | as step 8 | — |
@@ -78,7 +79,8 @@ The order is fixed by the migrations' own dependency checks, which the rehearsal
 
 **To undo applied migrations**, roll back in reverse order with the files in `db/rollback/`:
 
-- Each rollback refuses if a later migration is still applied.
+- Each rollback refuses if a later migration is still applied. The order is 0013, 0012, 0011, 0010, 0009, 0008, 0007.
+- The 0013 rollback re-allows deactivating a contact owner (Q-15); the 0012 rollback lets EDs write the HR pitch again (M-1).
 - The 0011 rollback re-opens the identity weakness.
 - The 0009 rollback needs the audit archive options (`db/README.md`).
 
@@ -88,7 +90,7 @@ The order is fixed by the migrations' own dependency checks, which the rehearsal
 
 **After real data:** restore the latest verified backup into a new database:
 
-1. Create `hrdb_app` and `hrdb_login` first. A backup taken at 0011 does not restore without `hrdb_login`, because `pg_dump` does not include roles.
+1. Create `hrdb_app` and `hrdb_login` first. A backup taken at 0011 or later does not restore without `hrdb_login`, because `pg_dump` does not include roles.
 2. Restore the backup.
 3. Run `verify_release.sql`.
 4. Point the backend at the restored database.

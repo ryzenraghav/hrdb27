@@ -5,6 +5,8 @@
 -- expect_seed=on adds the approved user structure: 6 teams, 6 active EDs (one per team), 84 active
 -- members (14 per team), exactly 2 active admins. Prints RELEASE|PASS|... / RELEASE|FAIL|... lines and
 -- a final RELEASE|VERDICT line. Prints no names, emails or other personal data (counts only).
+-- The release level is 0013 (2026-12-14): 0012 makes HR pitch writes Admin-only (M-1) and 0013 refuses
+-- deactivating a user who owns contacts (Q-15). A database still at 0011 fails the 0012/0013 checks.
 -- =============================================================================
 \set ON_ERROR_STOP on
 \if :{?expect_seed}
@@ -12,13 +14,13 @@
   \set expect_seed off
 \endif
 BEGIN READ ONLY;
--- The policy fingerprint is pinned as 0011's post-check computes it, under this search path.
+-- The policy fingerprint is pinned as 0012's post-check computes it, under this search path.
 SET LOCAL search_path = pg_catalog, pg_temp;
 WITH base(ok, what) AS (VALUES
  (current_setting('transaction_read_only') = 'on', 'this check runs read-only'),
  (current_database() = 'hrdb27', 'database is hrdb27 (' || current_database() || ', server ' || current_setting('server_version') || ')'),
  (current_setting('server_version_num')::int >= 190000, 'PostgreSQL 19 (the tested major version)'),
- -- Migration level: 0005-0011 all present.
+ -- Migration level: 0005-0013 all present.
  (coalesce(obj_description('public.contacts_write_guard()'::regprocedure, 'pg_proc'), '') LIKE 'HRDB migration 0005:%', '0005 applied'),
  (to_regprocedure('hrdb_auth.revoke_sessions_on_deactivation()') IS NOT NULL, '0006 applied'),
  (to_regprocedure('public.enforce_two_active_admins()') IS NOT NULL, '0007 applied'),
@@ -26,6 +28,11 @@ WITH base(ok, what) AS (VALUES
  (to_regclass('public.audit_log') IS NOT NULL, '0009 applied'),
  (to_regprocedure('public.users_admin_actor_guard()') IS NOT NULL, '0010 applied'),
  (to_regprocedure('hrdb_auth.begin_request(bytea)') IS NOT NULL, '0011 applied'),
+ (NOT EXISTS (SELECT 1 FROM pg_policy p WHERE p.polrelid = 'public.hr_pitch'::regclass AND p.polcmd IN ('a', 'w', 'd')
+               AND (coalesce(pg_get_expr(p.polqual, p.polrelid), '') || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '')) LIKE '%''ed''::%')
+  AND (SELECT count(*) FROM pg_policy p WHERE p.polrelid = 'public.hr_pitch'::regclass) = 4, '0012 applied (HR pitch writes are Admin-only)'),
+ (to_regprocedure('public.users_deactivate_owns_no_contacts()') IS NOT NULL AND to_regprocedure('public.contacts_owned_counts(uuid)') IS NOT NULL,
+  '0013 applied (deactivation requires handover)'),
  -- Roles.
  ((SELECT string_agg(rolname, ',' ORDER BY rolname) FROM pg_roles WHERE rolname !~ '^pg_') = 'hrdb_app,hrdb_login,postgres',
   'roles are exactly hrdb_app, hrdb_login, postgres (found ' || (SELECT string_agg(rolname, ',' ORDER BY rolname) FROM pg_roles WHERE rolname !~ '^pg_') || ')'),
@@ -57,10 +64,20 @@ WITH base(ok, what) AS (VALUES
  ((SELECT md5(string_agg(c.relname || '|' || p.polname || '|' || coalesce(pg_get_expr(p.polqual, p.polrelid), '-')
            || '|' || coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '-'), E'\n' ORDER BY c.relname, p.polname))
      FROM pg_policy p JOIN pg_class c ON c.oid = p.polrelid WHERE c.relnamespace = 'public'::regnamespace
-   ) = '73185b7d4044e0ad8fa931fb4b079934', 'RLS policies are exactly the reviewed 0011 ones (fingerprint)'),
+   ) = '9419917d12b348a80154f512f0712d42', 'RLS policies are exactly the reviewed 0012 ones (fingerprint)'),
  ((SELECT count(*) FROM hrdb_auth.identity_key) = 1, 'one identity key'),
  ((SELECT count(*) FROM pg_trigger WHERE tgname IN ('trg_users_admin_owns_no_contacts', 'trg_contacts_owner_eligible', 'trg_contacts_restore_owner') AND tgenabled = 'O') = 3,
   '0011 ownership triggers enabled'),
+ ((SELECT count(*) FROM pg_trigger WHERE tgrelid = 'public.users'::regclass AND tgname = 'trg_users_deactivate_owns_no_contacts' AND tgenabled = 'O') = 1,
+  '0013 deactivation trigger enabled'),
+ (coalesce(has_function_privilege('hrdb_app', to_regprocedure('public.contacts_owned_counts(uuid)'), 'EXECUTE'), false)
+  AND NOT coalesce(has_function_privilege('hrdb_login', to_regprocedure('public.contacts_owned_counts(uuid)'), 'EXECUTE'), true)
+  AND NOT coalesce(has_function_privilege('hrdb_app', to_regprocedure('public.users_deactivate_owns_no_contacts()'), 'EXECUTE'), true)
+  AND NOT EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a
+                   WHERE p.oid IN (to_regprocedure('public.contacts_owned_counts(uuid)'), to_regprocedure('public.users_deactivate_owns_no_contacts()')) AND a.grantee = 0),
+  '0013 function privileges (counts: hrdb_app only; trigger function: nobody)'),
+ (NOT EXISTS (SELECT 1 FROM public.users u JOIN public.contacts c ON c.owner_id = u.id WHERE NOT u.is_active),
+  'no inactive user owns a contact, deleted ones included (Q-15)'),
  ((SELECT count(*) FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
     WHERE c.relnamespace IN ('public'::regnamespace, 'hrdb_auth'::regnamespace) AND NOT t.tgisinternal AND t.tgenabled <> 'O') = 0,
   'no application trigger is disabled'),

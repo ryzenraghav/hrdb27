@@ -17,6 +17,15 @@
 # Environment: PGBIN (PostgreSQL 19 bin), PORT (default 5499), VERIFY_PORT (default 5497),
 # BACKUP (the approved .dump), WORK (a new or empty folder outside the repository and OneDrive;
 # default: a new temporary folder), KEEP=1 to keep the cluster. Exit status 0 only if every check passed.
+# LEVEL=0011 (Phase 2, 2026-12-13) rehearses at the level the seed will actually meet: 0008-0011 are
+# also applied (each checked against its SHA-256 recorded in db/plans), with the login role hrdb_login
+# created first as 0011 requires. From 0011 a hand-set app.user_id is no identity, so A2-A4 read
+# through a real session instead (signed in as hrdb_login, read as hrdb_app via begin_request, all in
+# ONE transaction that is rolled back: no session, Google link or audit row is left), and A5 checks
+# that the hand-set identity sees nothing. Default LEVEL=0007: unchanged.
+# LEVEL=0013 (2026-12-14) does everything LEVEL=0011 does and then applies 0012 (M-1) and 0013 (Q-15),
+# each checked against its line in db/CHECKSUMS.sha256 (S1c); A7 checks the seed left both rules in
+# force and no inactive user owning a contact.
 
 set -u
 REPO=$(cd "$(dirname "$0")/../../.." && pwd)
@@ -31,6 +40,15 @@ M0005_SHA=b385a216a6fabf618557f1b8fc662b38cd91090cb33066ebec79f3ff5e1e7d12
 M0006=db/migrations/20261211_0006_revoke_sessions_on_deactivation.sql
 M0006_SHA=6e7bec7043c3c2e81932b455c92c9a9907d93ff20bceac6ba8fe8b23c8a7217c
 M0007=db/migrations/20261212_0007_two_active_admins.sql
+LEVEL=${LEVEL:-0007}
+# 0008-0011 and their SHA-256 as recorded in db/plans (stage3, stage4, stage6, stage7 and stage8 reports).
+LATER="db/migrations/20261213_0008_contact_integrity.sql:c78543f3eed3f66cd28fbc3a7822bc8088b7361667620fd2528f259d73b86513
+db/migrations/20261213_0009_audit_and_contact_lifecycle.sql:c9764b80eb7798cb92125e08b56d83f88c12f0be40ce3a23de0ca353141e3c88
+db/migrations/20261213_0010_concurrency_and_ownership_guards.sql:e77b2882965482649bea2f280e3f2ab02d321e40e1e2a6c65e16ff37b190224c
+db/migrations/20261213_0011_identity_and_integrity_hardening.sql:996459fb4af9cf775898a25a77ced3f1a0d7ae60d02828ca5d33ac1c49d219e4"
+# 0012 and 0013 (LEVEL=0013 only): their SHA-256 are taken from db/CHECKSUMS.sha256, where they are pinned.
+M0012=db/migrations/20261214_0012_hr_pitch_admin_writes.sql
+M0013=db/migrations/20261214_0013_deactivation_requires_handover.sql
 WORK=${WORK:-$(mktemp -d)}
 unset PGPASSWORD PGOPTIONS PGHOST PGPORT PGUSER PGDATABASE PSQLRC PGSERVICE
 
@@ -43,6 +61,7 @@ die() { echo "STOP|$*"; exit 2; }
 
 # ---- Guards: this script must never reach the live server ----------------------------------
 tc_guard
+case "$LEVEL" in 0007|0011|0013) ;; *) die "LEVEL must be 0007, 0011 or 0013";; esac
 case "$VERIFY_PORT" in ''|*[!0-9]*|5433|"$PORT") die "VERIFY_PORT must be a number other than 5433 and PORT";; esac
 TARGET="$DB@$PORT"
 IN="$WORK/inputs"
@@ -106,6 +125,9 @@ case "$SYSID" in ''|*[!0-9]*) die "could not read the system identifier";; 77169
 su -d postgres -c "CREATE ROLE hrdb_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT" \
    -c "CREATE DATABASE $DB" || die "could not create role/database"
 tc_set_password hrdb_app
+if [ "$LEVEL" != 0007 ]; then   # 0011 requires the sign-in role to exist before it is applied
+  su -d postgres -c "CREATE ROLE hrdb_login LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT CONNECTION LIMIT 5" || die "could not create hrdb_login"
+fi
 "$PGBIN/pg_restore" -h 127.0.0.1 -p "$PORT" -U postgres -d "$DB" --exit-on-error "$BACKUP" >"$WORK/restore.log" 2>&1 || die "restore failed"
 for m in "$M0005" "$M0006" "$M0007"; do
   su --single-transaction -f "$m" >"$WORK/apply-$(basename "$m").log" 2>&1 || die "applying $m failed"
@@ -116,10 +138,35 @@ LOC=$(su_ro -c "SELECT pg_encoding_to_char(encoding) || '|' || datlocprovider::t
 AUTH=$(su_ro -c "SELECT string_agg(DISTINCT auth_method, ',') FROM pg_hba_file_rules")
 check S0 "throwaway is like live: encoding|provider|collate|ctype = $LOC; pg_hba methods: $AUTH; password sign-in: $(su_ro -c 'SELECT system_user')" \
   "$( { [ "$LOC" = "UTF8|c|English_India.1252|English_India.1252" ] && [ "$AUTH" = "scram-sha-256" ]; } && echo 0 || echo 1)"
-fingerprint > "$WORK/fp-0-restored.txt"
-DIFFS=$(fpdiff "$REPO/db/evidence/baseline/fingerprint-post-0005-0006.txt" "$WORK/fp-0-restored.txt")
+fingerprint > "$WORK/fp-0-0007.txt"
+DIFFS=$(fpdiff "$REPO/db/evidence/baseline/fingerprint-post-0005-0006.txt" "$WORK/fp-0-0007.txt")
 check S1 "throwaway schema equals the live baseline except restore artefacts (roles, constraints) and 0007 (functions, triggers): [ $DIFFS]" \
   "$( { [ "$DIFFS" = "constraints functions roles triggers " ]; } && echo 0 || echo 1)"
+if [ "$LEVEL" != 0007 ]; then
+  # S1 compares the copy with the live baseline BEFORE 0008-0011 (the baseline predates them); they
+  # are then applied from files whose SHA-256 must equal the reviewed values.
+  BAD=""
+  while IFS=: read -r m want; do
+    [ "$(sha "$m")" = "$want" ] || { BAD="$BAD $(basename "$m")"; continue; }
+    su --single-transaction -f "$m" >"$WORK/apply-$(basename "$m").log" 2>&1 || die "applying $m failed"
+  done <<EOF
+$LATER
+EOF
+  check S1b "0008-0011 applied from the reviewed files (SHA-256 as recorded in db/plans)${BAD:+; differs:$BAD}" "$( { [ -z "$BAD" ] && [ "$(su_ro -c "SELECT to_regprocedure('hrdb_auth.begin_request(bytea)') IS NOT NULL")" = t ]; } && echo 0 || echo 1)"
+  [ -z "$BAD" ] || die "a migration file is not the reviewed version"
+fi
+if [ "$LEVEL" = 0013 ]; then
+  BAD=""
+  for m in "$M0012" "$M0013"; do
+    want=$(grep " \*$m\$" "$REPO/db/CHECKSUMS.sha256" | cut -c1-64)
+    { [ -n "$want" ] && [ "$(sha "$m")" = "$want" ]; } || { BAD="$BAD $(basename "$m")"; continue; }
+    su --single-transaction -f "$m" >"$WORK/apply-$(basename "$m").log" 2>&1 || die "applying $m failed"
+  done
+  check S1c "0012 and 0013 applied from the files pinned in db/CHECKSUMS.sha256${BAD:+; differs:$BAD}" \
+    "$( { [ -z "$BAD" ] && [ "$(su_ro -c "SELECT to_regprocedure('public.users_deactivate_owns_no_contacts()') IS NOT NULL AND NOT EXISTS (SELECT 1 FROM pg_policies WHERE tablename = 'hr_pitch' AND cmd <> 'SELECT' AND coalesce(qual, '') || coalesce(with_check, '') LIKE '%''ed''::%')")" = t ]; } && echo 0 || echo 1)"
+  [ -z "$BAD" ] || die "a migration file is not the pinned version"
+fi
+fingerprint > "$WORK/fp-0-restored.txt"
 check S2 "throwaway copy starts empty (0 users, 0 teams)" "$( { [ "$(su_ro -c 'SELECT count(*) FROM users') $(su_ro -c 'SELECT count(*) FROM teams')" = "0 0" ]; } && echo 0 || echo 1)"
 ROLES0=$(rolelist)
 python "$REPO/tests/db/seed/make_seed_inputs.py" "$IN" || die "could not generate synthetic inputs"
@@ -349,9 +396,36 @@ MEM=$(su_ro -c "SELECT id FROM users WHERE email = 'seedtest.t1.m01@svce.ac.in'"
 see() { PGOPTIONS='-c default_transaction_read_only=on' pg -U hrdb_app -d "$DB" -At \
         -c "SELECT set_config('app.user_id', '$1', false)" -c "SELECT (SELECT count(*) FROM public.users) || '/' || (SELECT count(*) FROM public.teams)" | tail -1; }
 check A1 "as hrdb_app with no identity: sees 0 users / 0 teams" "$( { [ "$(see '')" = "0/0" ]; } && echo 0 || echo 1)"
+if [ "$LEVEL" = 0007 ]; then
 check A2 "as hrdb_app acting for an admin: sees 92 / 6" "$( { [ "$(see "$ADMIN")" = "92/6" ]; } && echo 0 || echo 1)"
 check A3 "as hrdb_app acting for an ED: sees their team only, 15 users / 1 team" "$( { [ "$(see "$ED1")" = "15/1" ]; } && echo 0 || echo 1)"
 check A4 "as hrdb_app acting for a member: sees themselves only, 1 / 1" "$( { [ "$(see "$MEM")" = "1/1" ]; } && echo 0 || echo 1)"
+else
+# 0011: the identity must come from a real session. One transaction, always rolled back: sign in as
+# hrdb_login (login_google, the backend's sign-in path), then read as hrdb_app with a non-superuser
+# session_user, so current_app_user_id() accepts only the identity begin_request verified.
+see_verified() {   # see_verified <user id> <email>  ->  "login=ok|<users>/<teams>|"
+  local h; h=$(python -c "import os; print(os.urandom(32).hex())")
+  pg -U postgres -d "$DB" -At -q 2>&1 <<SQL | tr -d '\r' | tr '\n' '|'
+BEGIN;
+SET LOCAL SESSION AUTHORIZATION hrdb_login;
+SELECT 'login=' || outcome FROM hrdb_auth.login_google('rehearsal-$1', '$2', decode('$h', 'hex'), interval '12 hours', interval '2 hours', 'seed-rehearsal', '127.0.0.1');
+SET LOCAL SESSION AUTHORIZATION hrdb_app;
+SELECT CASE WHEN session_user = 'hrdb_app' AND hrdb_auth.begin_request(decode('$h', 'hex')) = '$1'::uuid AND public.current_app_user_id() = '$1'::uuid
+            THEN (SELECT count(*) FROM public.users) || '/' || (SELECT count(*) FROM public.teams) ELSE 'identity not verified' END;
+ROLLBACK;
+SQL
+}
+EMAIL_ADMIN=seedtest.admin1@svce.ac.in; EMAIL_ED1=seedtest.t1.ed@svce.ac.in; EMAIL_MEM=seedtest.t1.m01@svce.ac.in
+check A2 "as hrdb_app with an admin's verified session (rolled back): sees 92 / 6" "$( { [ "$(see_verified "$ADMIN" "$EMAIL_ADMIN")" = "login=ok|92/6|" ]; } && echo 0 || echo 1)"
+check A3 "as hrdb_app with an ED's verified session (rolled back): sees their team only, 15 users / 1 team" "$( { [ "$(see_verified "$ED1" "$EMAIL_ED1")" = "login=ok|15/1|" ]; } && echo 0 || echo 1)"
+check A4 "as hrdb_app with a member's verified session (rolled back): sees themselves only, 1 / 1" "$( { [ "$(see_verified "$MEM" "$EMAIL_MEM")" = "login=ok|1/1|" ]; } && echo 0 || echo 1)"
+check A5 "0011: a hand-set app.user_id is no identity: acting for the admin without a session sees 0 / 0" "$( { [ "$(see "$ADMIN")" = "0/0" ]; } && echo 0 || echo 1)"
+[ "$LEVEL" = 0013 ] && check A7 "0013: after the seed both rules are in force (trigger enabled, pitch writes Admin-only) and no inactive user owns a contact" \
+  "$( { [ "$(su_ro -c "SELECT (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_users_deactivate_owns_no_contacts' AND tgenabled = 'O') || '/' || (SELECT count(*) FROM public.users u JOIN public.contacts c ON c.owner_id = u.id WHERE NOT u.is_active) || '/' || (SELECT count(*) FROM pg_policies WHERE tablename = 'hr_pitch' AND cmd <> 'SELECT' AND coalesce(qual, '') || coalesce(with_check, '') LIKE '%''ed''::%')")" = "1/0/0" ]; } && echo 0 || echo 1)"
+check A6 "the verified reads left nothing: no session, no Google link, no audit row" \
+  "$( { [ "$(su_ro -c "SELECT (SELECT count(*) FROM hrdb_auth.sessions) || '/' || (SELECT count(*) FROM public.users WHERE google_sub IS NOT NULL) || '/' || (SELECT count(*) FROM public.audit_log WHERE action LIKE 'user.linked')")" = "0/0/0" ]; } && echo 0 || echo 1)"
+fi
 
 # ---- 11. Recovery refuses while the seed role exists ----------------------------------------
 OUT=$(recover)

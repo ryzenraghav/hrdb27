@@ -101,8 +101,8 @@ SELECT pg_temp.chk('M0 function body, marker and trigger are exactly the reviewe
   AND :'pin_revoke_comment' = 'HRDB migration 0006: revokes every active session of a user whose is_active changes from true.'
   AND :'pin_revoke_trigger' LIKE 'CREATE TRIGGER trg_users_revoke_sessions_on_deactivation AFTER UPDATE OF is_active ON public.users FOR EACH ROW WHEN (((old.is_active IS TRUE) AND (new.is_active IS NOT TRUE))) EXECUTE FUNCTION hrdb_auth.revoke_sessions_on_deactivation() [O]');
 -- With 0009 applied (it changes three policies and adds audit_log's two), the pins must equal its reviewed state instead.
-SELECT pg_temp.chk('I1 16 policies (18 with 0009); all identical to hrdb27 before 0006, or to the reviewed 0009 or 0011 state (0006 adds none)', :'pin_policy_count' = CASE :'pin_has0009' WHEN 't' THEN '18' ELSE '16' END
-  AND :'pin_other_policies' = CASE WHEN :'pin_has0011' THEN '72ef2859b9bae4d900f42cbc86177652' WHEN :'pin_has0009' THEN '3c1eb3b8e0da54af034663cbf6b0e412' ELSE '354e048476487cdab317f9b57e9aa939' END, 'md5 ' || :'pin_other_policies');
+SELECT pg_temp.chk('I1 16 policies (18 with 0009); all identical to hrdb27 before 0006, or to the reviewed 0009, 0011 or 0012 state (0006 adds none)', :'pin_policy_count' = CASE :'pin_has0009' WHEN 't' THEN '18' ELSE '16' END
+  AND :'pin_other_policies' = CASE WHEN :'pin_has0012' THEN '3d8731a3712fc5b57fc63250835f2c2b' WHEN :'pin_has0011' THEN '72ef2859b9bae4d900f42cbc86177652' WHEN :'pin_has0009' THEN '3c1eb3b8e0da54af034663cbf6b0e412' ELSE '354e048476487cdab317f9b57e9aa939' END, 'md5 ' || :'pin_other_policies');
 SELECT pg_temp.chk('I2 every other function identical, incl. login_google, resolve_session, revoke_session, revoke_my_sessions (or the reviewed 0011 state)',
   :'pin_other_functions' = CASE WHEN :'pin_has0011' THEN '57df9d178a239afb875be85c57148ab8' ELSE '46f76cdd1ad31b2d80dfdff0aef0c5e1' END, 'md5 ' || :'pin_other_functions');
 SELECT pg_temp.chk('I3 every other trigger identical, and enabled as before', :'pin_other_triggers' = 'e5fd8ea50dc0a50a72f0544999f5117b',
@@ -121,6 +121,22 @@ SELECT pg_temp.chk('M2 trigger on public.users, enabled, AFTER UPDATE OF is_acti
             AND pg_get_triggerdef(t.oid) LIKE '%AFTER UPDATE OF is_active ON public.users%WHEN (((old.is_active IS TRUE) AND (new.is_active IS NOT TRUE)))%'));
 SELECT pg_temp.chk('M3 hrdb_app still has no privileges on hrdb_auth.sessions',
   NOT has_table_privilege('hrdb_app', 'hrdb_auth.sessions', 'SELECT, INSERT, UPDATE, DELETE, TRUNCATE'));
+
+-- Q-15 (migration 0013, 2026-12-14): a user who owns contacts cannot be deactivated. The fixture's
+-- m_a1, m_a2 and m_b1 own contacts, so with 0013 applied: first show the refusal revokes nothing, then
+-- hand their contacts over (as the Admin's handover would) so the 0006 checks below run unchanged.
+SELECT (pg_catalog.to_regprocedure('public.users_deactivate_owns_no_contacts()') IS NOT NULL) AS has0013 \gset
+\if :has0013
+SET LOCAL ROLE hrdb_app;
+SELECT set_config('app.user_id', 'aaaaaaaa-0000-4000-8000-000000000001', true) IS NOT NULL;
+SELECT pg_temp.sqlstate_of($q$UPDATE public.users SET is_active = false WHERE id = 'aaaaaaaa-0000-4000-8000-000000000012'$q$) AS q15_state \gset
+SELECT set_config('app.user_id', '', true) IS NOT NULL;
+RESET ROLE;
+SELECT pg_temp.chk('Q15 (0013) deactivating m_a1, who owns contacts, is refused (HRD10) and revokes none of their sessions',
+  :'q15_state' = 'HRD10' AND pg_temp.sess('a1') = 'active' AND pg_temp.sess('a2') = 'active', 'got ' || :'q15_state');
+UPDATE public.contacts SET owner_id = 'aaaaaaaa-0000-4000-8000-000000000011' WHERE owner_id IN ('aaaaaaaa-0000-4000-8000-000000000012', 'aaaaaaaa-0000-4000-8000-000000000013');
+UPDATE public.contacts SET owner_id = 'aaaaaaaa-0000-4000-8000-000000000023' WHERE owner_id = 'aaaaaaaa-0000-4000-8000-000000000022';
+\endif
 
 -- Admin deactivates m_a1 through the application role.
 SET LOCAL ROLE hrdb_app;

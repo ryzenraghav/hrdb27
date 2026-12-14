@@ -16,6 +16,9 @@
 -- it also REPLACES existing functions on purpose (current_app_user_id, the two team triggers, the role
 -- and team helpers' search_path, login_google's ACL) and adds tables with grants, so has0011 selects
 -- exactly the reviewed 0011 pins for "every other function" and for the grants.
+-- 0012 (M-1) changes exactly the three hr_pitch write policies, so has0012 selects exactly the reviewed
+-- 0012 pin for "every other policy". 0013 (Q-15) adds one trigger and two functions, excluded the same
+-- way (tested by tests/db/m1_q15/); it changes no grant on a table.
 
 SET LOCAL search_path = pg_catalog, pg_temp;
 SELECT
@@ -36,6 +39,12 @@ SELECT
   (pg_catalog.to_regprocedure('public.users_admin_actor_guard()') IS NOT NULL) AS has0010,
   -- Is 0011 applied? ('t' or 'f')
   (pg_catalog.to_regprocedure('hrdb_auth.begin_request(bytea)') IS NOT NULL) AS has0011,
+  -- Is 0012 applied? ('t' or 'f': no hr_pitch write policy names the ED role)
+  (EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'hr_pitch')
+   AND NOT EXISTS (SELECT 1 FROM pg_policies WHERE schemaname = 'public' AND tablename = 'hr_pitch'
+                    AND cmd IN ('INSERT', 'UPDATE', 'DELETE') AND coalesce(qual, '') || coalesce(with_check, '') LIKE '%''ed''::%')) AS has0012,
+  -- Is 0013 applied? ('t' or 'f')
+  (pg_catalog.to_regprocedure('public.users_deactivate_owns_no_contacts()') IS NOT NULL) AS has0013,
   -- Everything the two migrations must NOT change
   (SELECT count(*) FROM pg_policies WHERE schemaname = 'public') AS policy_count,
   (SELECT md5(string_agg(policyname || '|' || cmd || '|' || array_to_string(roles, ',') || '|' || permissive
@@ -54,7 +63,8 @@ SELECT
                             'contact_soft_delete', 'contact_restore', 'contacts_deleted_list',  -- 0009's own, tested by stage4/
                             'users_admin_actor_guard', 'contacts_owner_active_guard', 'contacts_handover_deleted',  -- 0010's own, tested by stage6/
                             'identity_mac', 'begin_request', 'current_app_session_id', 'record_sign_in_denied', 'take_rate_limit',
-                            'users_admin_owns_no_contacts', 'contacts_owner_eligible_guard', 'contacts_restore_owner_guard')) AS other_functions,  -- 0011's own, tested by stage7/
+                            'users_admin_owns_no_contacts', 'contacts_owner_eligible_guard', 'contacts_restore_owner_guard',  -- 0011's own, tested by stage7/
+                            'users_deactivate_owns_no_contacts', 'contacts_owned_counts')) AS other_functions,  -- 0013's own, tested by m1_q15/
   (SELECT md5(string_agg(t.tgrelid::regclass::text || '|' || pg_get_triggerdef(t.oid) || '|' || t.tgenabled::text,
                          ',' ORDER BY t.tgrelid::regclass::text, t.tgname))
      FROM pg_trigger t JOIN pg_class tc ON tc.oid = t.tgrelid
@@ -65,6 +75,7 @@ SELECT
                            'trg_teams_audit', 'trg_hr_pitch_audit', 'trg_contacts_deletion_audit')  -- 0009's own seven triggers
       AND t.tgname NOT IN ('trg_users_admin_actor_ins', 'trg_users_admin_actor_upd', 'trg_contacts_owner_active')  -- 0010's own three
       AND t.tgname NOT IN ('trg_users_admin_owns_no_contacts', 'trg_contacts_owner_eligible', 'trg_contacts_restore_owner')  -- 0011's own three
+      AND t.tgname <> 'trg_users_deactivate_owns_no_contacts'  -- 0013's own
       AND tc.relpersistence <> 't') AS other_triggers,  -- temporary tables (the test's commit lock) excluded
   (SELECT md5(string_agg(n.nspname || '.' || c.relname || '|' || coalesce(c.relacl, acldefault((CASE c.relkind WHEN 'S' THEN 's' ELSE 'r' END)::"char", c.relowner))::text
                          || '|' || c.relrowsecurity

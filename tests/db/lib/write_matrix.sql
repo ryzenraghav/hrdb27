@@ -1,8 +1,12 @@
--- HRDB write-permission matrix for migration 0004: 95 writes by member, ED, admin, inactive and
+-- HRDB write-permission matrix for migration 0004: 98 writes by member, ED, admin, inactive and
 -- anonymous actors against fixtures/two_teams.sql. Each write is undone right after it runs.
 -- Must run as hrdb_app (SET LOCAL ROLE hrdb_app, or a real hrdb_app login) after lib/write_helpers.sql.
 -- With migration 0005 present (detected by its comment on contacts_write_guard) three rows change:
 -- CI5 and CU25 (an ED can no longer own contacts) and CI8 (a member may create for themselves).
+-- With migration 0012 (M-1, hr_pitch write policies without 'ed') HP1, HP3 and HP13 change: EDs can no
+-- longer add, edit or delete pitch sections (HP11 and HP12 show admins still can).
+-- With migration 0013 (Q-15, detected by its trigger function) US12 changes: m_a2 owns c_a2, so
+-- deactivating them is refused (HRD10).
 
 -- The write matrix: (label, actor, statement, RETURNING expression or NULL, expected).
 DO $matrix$
@@ -10,6 +14,9 @@ DECLARE
   r record; got text; want text; lbl text; ret text; expected text;
   v0005 constant boolean := coalesce(obj_description('public.contacts_write_guard()'::regprocedure, 'pg_proc'), '')
                             LIKE 'HRDB migration 0005:%';
+  v0012 constant boolean := EXISTS (SELECT 1 FROM pg_catalog.pg_policies WHERE schemaname = 'public' AND tablename = 'hr_pitch'
+                                       AND policyname = 'hr_pitch_delete_policy' AND qual NOT LIKE '%''ed''::%');
+  v0013 constant boolean := pg_catalog.to_regprocedure('public.users_deactivate_owns_no_contacts()') IS NOT NULL;
 BEGIN
   FOR r IN SELECT * FROM (VALUES
   -- contacts: INSERT -------------------------------------------------------------------------------
@@ -88,6 +95,9 @@ BEGIN
   ('HP8 inactive ED cannot edit the pitch', 'ed_a_off', $q$INSERT INTO public.hr_pitch (section_title, body) VALUES ('T:new', 'b')$q$, NULL, '42501'),
   ('HP9 updated_by cannot be set on update', 'ed_a', $q$UPDATE public.hr_pitch SET updated_by = {admin} WHERE id = {p_1}$q$, NULL, '42501'),
   ('HP10 updated_at cannot be set', 'admin', $q$UPDATE public.hr_pitch SET updated_at = now() WHERE id = {p_1}$q$, NULL, '42501'),
+  ('HP11 admin adds a pitch section; updated_by stamped', 'admin', $q$INSERT INTO public.hr_pitch (section_title, body, display_order) VALUES ('T:new', 'b', 3)$q$, 'updated_by', 'rows=1 val=<admin>'),
+  ('HP12 admin edits the pitch; updated_by stamped', 'admin', $q$UPDATE public.hr_pitch SET body = 'new' WHERE id = {p_1}$q$, 'updated_by', 'rows=1 val=<admin>'),
+  ('HP13 ED deletes a pitch section', 'ed_a', $q$DELETE FROM public.hr_pitch WHERE id = {p_2}$q$, NULL, 'rows=1'),
   -- users (admin only) -----------------------------------------------------------------------------
   ('US1 admin pre-registers a user', 'admin', $q$INSERT INTO public.users (name, email, role, team_id) VALUES ('T:new', 't-new@svce.ac.in', 'member', {team_a})$q$, NULL, 'rows=1'),
   ('US2 admin cannot register a non-svce email', 'admin', $q$INSERT INTO public.users (name, email, role) VALUES ('T:new', 't-new@gmail.com', 'member')$q$, NULL, '42501'),
@@ -125,6 +135,17 @@ BEGIN
         WHEN 'CU25' THEN lbl := 'CU25 (0005) ED cannot take a contact themselves'; expected := '42501';
         ELSE NULL;
       END CASE;
+    END IF;
+    IF v0012 THEN
+      CASE split_part(r.label, ' ', 1)
+        WHEN 'HP1' THEN lbl := 'HP1 (0012) ED cannot add a pitch section'; ret := NULL; expected := '42501';
+        WHEN 'HP3' THEN lbl := 'HP3 (0012) ED cannot edit the pitch'; ret := NULL; expected := 'rows=0';
+        WHEN 'HP13' THEN lbl := 'HP13 (0012) ED cannot delete a pitch section'; expected := 'rows=0';
+        ELSE NULL;
+      END CASE;
+    END IF;
+    IF v0013 AND split_part(r.label, ' ', 1) = 'US12' THEN
+      lbl := 'US12 (0013) admin cannot deactivate a member who owns contacts (Q-15)'; expected := 'HRD10';
     END IF;
     got := pg_temp.attempt(r.actor, r.stmt, ret);
     want := pg_temp.x(expected);

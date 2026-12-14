@@ -20,7 +20,8 @@
 #   I  install: PostgreSQL 19 (must be a stable release, not beta/rc), Node 22, Caddy, age, locales
 #   A  tests/db/stage8/run_release_rehearsal.sh on Linux (migrations, verification, backup/restore,
 #      backend production build, rollback chain), as an unprivileged user
-#   D  the production database layout: cluster, roles, restore, hrdb_login, 0007-0011, verification
+#   D  the production database layout: cluster, roles, restore, hrdb_login, the pinned migration checksums,
+#      0007-0013 in order (0012 M-1 and 0013 Q-15 added 2026-12-14), verification
 #   S  backend and frontend installed as in production; Caddy with HTTPS; start/stop/restart
 #   H  HTTP checks through Caddy: headers, no-store, CSRF origin check, health not public
 #   N  network exposure: database and backend listen on loopback only
@@ -122,15 +123,23 @@ check D2 "the verified live backup restores into the rehearsal hrdb27 (en_IN.UTF
 apply() { runuser -u postgres -- "$PGB/psql" -X -p "$DBPORT" -d hrdb27 --single-transaction -v ON_ERROR_STOP=1 -f "$1" >>"$LOG/apply.log" 2>&1; }
 cp -r "$REPO/db" "$REPO/deploy" /tmp/ && chmod -R a+rX /tmp/db /tmp/deploy
 apply /tmp/deploy/sql/provision_hrdb_login.sql; check D3 "deploy/sql/provision_hrdb_login.sql" "$(ok "$( [ $? -eq 0 ] && echo y)")"
-n=4
+# The copied files must be the pinned ones (0001-0006, 0012, 0013 and rollbacks; 0007-0011 await gate G6).
+( cd /tmp && sha256sum -c --quiet db/CHECKSUMS.sha256 ) >"$LOG/checksums.log" 2>&1; RC=$?
+check D4 "db/CHECKSUMS.sha256 verifies the copied migration and rollback files" "$(ok "$( [ $RC -eq 0 ] && echo y)")"
+[ $RC -eq 0 ] || die "the migration files do not match db/CHECKSUMS.sha256; nothing applied"
+# Runbook step 6: 0007-0013, one at a time, in order; the first failure stops the chain.
+n=5; MOK=y
 for m in 20261212_0007_two_active_admins 20261213_0008_contact_integrity 20261213_0009_audit_and_contact_lifecycle \
-         20261213_0010_concurrency_and_ownership_guards 20261213_0011_identity_and_integrity_hardening; do
-  apply "/tmp/db/migrations/$m.sql"; check "D$n" "migration $m" "$(ok "$( [ $? -eq 0 ] && echo y)")"; n=$((n + 1))
+         20261213_0010_concurrency_and_ownership_guards 20261213_0011_identity_and_integrity_hardening \
+         20261214_0012_hr_pitch_admin_writes 20261214_0013_deactivation_requires_handover; do
+  if [ -n "$MOK" ]; then apply "/tmp/db/migrations/$m.sql"; RC=$?; else RC=1; fi
+  [ $RC -eq 0 ] || MOK=""
+  check "D$n" "migration $m" "$(ok "$( [ $RC -eq 0 ] && echo y)")"; n=$((n + 1))
 done
 V=$(PGOPTIONS='-c default_transaction_read_only=on' runuser -u postgres -- "$PGB/psql" -X -p "$DBPORT" -d hrdb27 -At -v expect_seed=off -f /tmp/deploy/sql/verify_release.sql 2>&1)
 echo "$V" | grep '^RELEASE|FAIL' | sed 's/^/   /'
-check D9 "verify_release.sql: $(echo "$V" | grep '^RELEASE|VERDICT' | cut -d'|' -f3-)" "$(ok "$(echo "$V" | grep -q '^RELEASE|VERDICT|OK' && echo y)")"
-check D10 "hrdb_login is limited to 5 connections" "$(ok "$( [ "$(psqlp -At -c "SELECT rolconnlimit FROM pg_roles WHERE rolname = 'hrdb_login'")" = 5 ] && echo y)")"
+check D12 "verify_release.sql (release level 0013): $(echo "$V" | grep '^RELEASE|VERDICT' | cut -d'|' -f3-)" "$(ok "$(echo "$V" | grep -q '^RELEASE|VERDICT|OK' && echo y)")"
+check D13 "hrdb_login is limited to 5 connections" "$(ok "$( [ "$(psqlp -At -c "SELECT rolconnlimit FROM pg_roles WHERE rolname = 'hrdb_login'")" = 5 ] && echo y)")"
 
 # ---- S. Backend and frontend as in production ------------------------------------------------------
 id hrdb >/dev/null 2>&1 || useradd --system --home /opt/hrdb --shell /usr/sbin/nologin hrdb
