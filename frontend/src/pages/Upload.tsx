@@ -9,6 +9,7 @@ import { useToast } from '../components/ui/Toast'
 import { useCurrentUser } from '../context/AuthContext'
 import { useAssignableOwners } from '../hooks/useAssignableOwners'
 import { MAX_IMPORT_CHARS, MAX_IMPORT_ROWS, UPLOAD_COLUMNS, downloadCsv } from '../lib/csv'
+import { decodeCsvBytes, encodingNotice } from '../lib/csvEncoding'
 import { displayName } from '../lib/format'
 import { formatIndianPhone } from '../lib/phone'
 import type { ImportPreview, ImportResult, ImportRowStatus } from '../lib/types'
@@ -28,6 +29,8 @@ const STATUS_LABEL: Record<ImportRowStatus, { text: string; cls: string }> = {
  *     Q-25). If the file or HRDB changed since the preview, nothing is imported: preview again.
  * The confirm button sends an import key made once per preview, so a retry after a lost response
  * returns the first result instead of importing twice. Excel and Google Sheets: save as CSV first.
+ * The file's bytes are decoded by lib/csvEncoding (UTF-8, UTF-16 with a mark, or Excel's Windows-1252);
+ * a file that cannot be read safely is refused before anything is sent (QA-01).
  */
 export default function UploadPage() {
   const me = useCurrentUser()
@@ -39,6 +42,7 @@ export default function UploadPage() {
   const [preview, setPreview] = useState<ImportPreview | null>(null)
   const [result, setResult] = useState<ImportResult | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState<'template' | 'preview' | 'import' | null>(null)
   const importKey = useRef<string | null>(null)
   const needsRecipient = me.role !== 'member'
@@ -48,6 +52,7 @@ export default function UploadPage() {
     setPreview(null)
     setResult(null)
     setError(null)
+    setNotice(null)
     importKey.current = null
     if (fileInput.current) fileInput.current.value = ''
   }
@@ -87,12 +92,23 @@ export default function UploadPage() {
       setError('Choose a .csv file. Save an Excel file or Google Sheet as CSV (UTF-8) first.')
       return
     }
-    const csv = await f.text()
+    setNotice(null)
+    // Not f.text(): that decodes as UTF-8 and silently turns every other letter into "�" (QA-01).
+    const decoded = decodeCsvBytes(await f.arrayBuffer())
+    if (!decoded.ok) {
+      setFile(null)
+      setPreview(null)
+      setResult(null)
+      setError(decoded.message)
+      return
+    }
+    const csv = decoded.text
     if (csv.length > MAX_IMPORT_CHARS) {
       setError(`The file is too large. Split it into files of at most ${MAX_IMPORT_ROWS.toLocaleString('en-IN')} rows.`)
       return
     }
     const next: ImportFile = { csv, fileName: f.name.slice(0, 200), forMemberId: needsRecipient ? forMemberId : undefined }
+    setNotice(encodingNotice(decoded.encoding))
     setFile(next)
     if (!needsRecipient || forMemberId) await runPreview(next)
   }
@@ -148,7 +164,7 @@ export default function UploadPage() {
               </p>
               <p>
                 You see every row&apos;s result before anything is saved. Rows with errors, rows repeated in the file and numbers or emails already in
-                HRDB are skipped; the rest are added. Excel or Google Sheets: use File → Download → CSV.
+                HRDB are skipped; the rest are added. Excel: save as CSV UTF-8 (Comma delimited). Google Sheets: use File → Download → CSV.
               </p>
             </div>
           </div>
@@ -210,6 +226,11 @@ export default function UploadPage() {
                 )
               }
             />
+            {notice && (
+              <p className="border-b border-slate-100 px-5 py-3 text-sm text-amber-700" role="status">
+                {notice}
+              </p>
+            )}
             {preview && preview.columns.ignored.length > 0 && (
               <p className="border-b border-slate-100 px-5 py-3 text-sm text-amber-700">Columns ignored: {preview.columns.ignored.join(', ')}</p>
             )}

@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, type FormEvent } from 'react'
 import { ArrowRightLeft, Lock, Plus, Search, UserCog } from 'lucide-react'
 import { isApiError } from '../../api/http'
+import { handoverDoneMessage, isOwnerHasContacts } from '../../lib/handover'
 import { listTeams } from '../../api/teams'
 import { createUser, listAllUsers, replaceAdmin, updateUser } from '../../api/users'
 import { TransferDialog } from '../../components/contacts/TransferDialog'
@@ -55,6 +56,8 @@ export default function UsersPage() {
   const replaceOnce = useMemo(() => singleFlight(replaceAdmin), [])
   const openTarget = useRef<string | null>(null)
   const [handoverFrom, setHandoverFrom] = useState<User | null>(null)
+  // Q-15: after a refused deactivation the handover opens with "Also deactivate" ticked.
+  const [handoverDeactivate, setHandoverDeactivate] = useState(false)
   const receivers = useMemo(() => assignableOwners(me, users.data ?? []), [me, users.data])
 
   const teamName = useMemo(() => new Map((teams.data ?? []).map((t) => [t.id, t.name])), [teams.data])
@@ -78,6 +81,10 @@ export default function UsersPage() {
       toast.success(`${displayName(u)} updated`)
     } catch (e) {
       toast.error((e as Error).message)
+      if (patch.isActive === false && isOwnerHasContacts(e)) {
+        setHandoverDeactivate(true)
+        setHandoverFrom(u)
+      }
     } finally {
       users.reload()
     }
@@ -286,7 +293,7 @@ export default function UsersPage() {
                                 {u.isActive ? 'Active' : 'Deactivated'}
                               </button>
                             )}
-                            <Button size="sm" variant="ghost" icon={<ArrowRightLeft className="size-4" />} aria-label={`Hand over ${name}'s contacts`} onClick={() => setHandoverFrom(u)}>
+                            <Button size="sm" variant="ghost" icon={<ArrowRightLeft className="size-4" />} aria-label={`Hand over ${name}'s contacts`} onClick={() => { setHandoverDeactivate(false); setHandoverFrom(u) }}>
                               Hand over
                             </Button>
                           </div>
@@ -355,11 +362,11 @@ export default function UsersPage() {
       </Modal>
 
       <TransferDialog
-        source={handoverFrom ? { kind: 'handover', from: handoverFrom } : null}
+        source={handoverFrom ? { kind: 'handover', from: handoverFrom, deactivate: handoverDeactivate } : null}
         owners={receivers}
         onClose={() => setHandoverFrom(null)}
         onDone={(r) => {
-          toast.success(`Handed over ${r.count} contact${r.count === 1 ? '' : 's'}${r.fromDeactivated ? ' and deactivated the user' : ''}`)
+          toast.success(handoverDoneMessage(r))
           setHandoverFrom(null)
           users.reload()
         }}

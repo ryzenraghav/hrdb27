@@ -36,7 +36,7 @@ const ALLOWED: Readonly<Record<Role, ReadonlySet<Action>>> = {
   ]),
   ed: new Set<Action>([
     'contact.read', 'contact.create', 'contact.update', 'contact.reassign', 'contact.history.read',
-    'upload.read', 'upload.create', 'pitch.read', 'pitch.write', 'user.read', 'team.read',
+    'upload.read', 'upload.create', 'pitch.read', 'user.read', 'team.read',
     'contact.delete', 'contact.transfer', 'contact.export', 'contact.import',
   ]),
   admin: new Set<Action>([

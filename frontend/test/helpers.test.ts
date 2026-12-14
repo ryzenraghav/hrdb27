@@ -34,6 +34,12 @@ describe('assignableOwners (mirrors assertContactOwner)', () => {
     assert.deepEqual(assignableOwners({ id: 'm1', role: 'member', teamId: TEAM_A }, people), [])
     assert.equal(can('member', 'contact.reassign'), false)
   })
+  test('the HR pitch: everyone reads it; only an admin writes it (Phase 2 decision, mirrors the backend)', () => {
+    for (const role of ['member', 'ed', 'admin'] as const) assert.equal(can(role, 'pitch.read'), true)
+    assert.equal(can('member', 'pitch.write'), false)
+    assert.equal(can('ed', 'pitch.write'), false)
+    assert.equal(can('admin', 'pitch.write'), true)
+  })
 })
 
 describe('displayName', () => {

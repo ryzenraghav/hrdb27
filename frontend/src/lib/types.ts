@@ -451,6 +451,8 @@ export interface TransferPreview {
   to: TransferPerson
   from: TransferPerson | null
   count: number
+  /** Handover only: soft-deleted contacts that also move (counted from migration 0013). */
+  deletedCount: number
   crossTeam: boolean
   reasonRequired: boolean
   contacts: {
@@ -469,6 +471,8 @@ export interface TransferPreview {
 export interface TransferResult {
   transferId: string
   count: number
+  /** Soft-deleted contacts a handover moved. */
+  deletedCount: number
   toOwnerId: string
   fromDeactivated: boolean
 }

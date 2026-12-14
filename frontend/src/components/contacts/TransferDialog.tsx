@@ -3,6 +3,7 @@ import { ArrowRightLeft } from 'lucide-react'
 import { commitTransfer, previewTransfer } from '../../api/contacts'
 import { isApiError } from '../../api/http'
 import { displayName } from '../../lib/format'
+import { movableTotal, moveLabel } from '../../lib/handover'
 import type { TransferPreview, TransferRequest, TransferResult, User } from '../../lib/types'
 import { Button } from '../ui/Button'
 import { Field, Select, Textarea } from '../ui/Field'
@@ -10,7 +11,8 @@ import { Modal } from '../ui/Modal'
 import { Spinner } from '../ui/States'
 import { StatusBadge } from './StatusBadge'
 
-type Source = { kind: 'selected'; contactIds: string[] } | { kind: 'handover'; from: User }
+/** `deactivate` preselects "Also deactivate" (Q-15: the Users page opens it after a refused deactivation). */
+type Source = { kind: 'selected'; contactIds: string[] } | { kind: 'handover'; from: User; deactivate?: boolean }
 
 /**
  * Stage 4: move several contacts to one new owner, in two steps.
@@ -41,7 +43,7 @@ function TransferForm({ source, owners, onClose, onDone }: Props) {
   const [preview, setPreview] = useState<TransferPreview | null>(null)
   const [loading, setLoading] = useState(false)
   const [reason, setReason] = useState('')
-  const [deactivate, setDeactivate] = useState(false)
+  const [deactivate, setDeactivate] = useState(source?.kind === 'handover' && source.deactivate === true)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -106,8 +108,8 @@ function TransferForm({ source, owners, onClose, onDone }: Props) {
           <Button variant="secondary" onClick={onClose}>
             Cancel
           </Button>
-          <Button icon={<ArrowRightLeft className="size-4" />} onClick={confirm} loading={busy} disabled={!preview || preview.count === 0 || !reasonOk}>
-            {preview ? `Move ${preview.count} contact${preview.count === 1 ? '' : 's'}` : 'Move'}
+          <Button icon={<ArrowRightLeft className="size-4" />} onClick={confirm} loading={busy} disabled={!preview || movableTotal(preview) === 0 || !reasonOk}>
+            {preview ? moveLabel(preview.count, preview.deletedCount) : 'Move'}
           </Button>
         </>
       }
@@ -139,6 +141,12 @@ function TransferForm({ source, owners, onClose, onDone }: Props) {
               <span className="font-medium">{preview.to.name}</span>
               {preview.to.teamName ? ` (${preview.to.teamName})` : ''}.
               {preview.crossTeam && <span className="ml-1 font-medium text-amber-700">Some move to another team.</span>}
+              {preview.deletedCount > 0 && (
+                <span className="mt-1 block text-slate-600">
+                  {preview.deletedCount} deleted contact{preview.deletedCount === 1 ? '' : 's'} also move{preview.deletedCount === 1 ? 's' : ''}, so a later restore
+                  goes to the new owner.
+                </span>
+              )}
             </div>
             <div className="max-h-64 overflow-y-auto rounded-lg ring-1 ring-slate-200">
               <table className="w-full text-left">
