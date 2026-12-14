@@ -161,7 +161,7 @@ The test changes add checks and weaken none. The only test-side bypasses use `se
    - Replacing a member who owns contacts is now: handover with "deactivate" (Admin), then add the new member.
 2. **The pitch is empty, and after 0012 only the two Admins can write it.** The Admins should write it before EDs need it.
 3. **Restoring a deleted contact to a new owner** is possible only through the API (no screen yet; already in the pilot guide).
-4. **The Linux locale is untested.** Every rehearsal ran on Windows (`English_India.1252`). The Stage 8 Linux rehearsal must run on the server before G1. It needs fix P1 first.
+4. **The Linux locale is untested.** Every rehearsal ran on Windows (`English_India.1252`). The Stage 8 Linux rehearsal must run on the server before G1. It needs fix P1 first. *(Update 14 Dec: passed 45/45 in a disposable Ubuntu 24.04 container after four fixes; see section 12. S5 and the server run remain.)*
 5. **5491 stays at 0011.** That is expected; do not run the 0013 verifier against it.
 
 ## 6. Pre-commit fixes proposed (not made; each needs approval)
@@ -329,7 +329,7 @@ Still open, each needing its own approval:
 | 0007–0011 vs the hashes in the Stage 8 plan | all 5 match (still unpinned) | — |
 | Backend unit / `tsc --noEmit` / build / oxlint | 628/628 / clean / clean / 2 warnings (pre-existing) | 0 / 0 / 0 / 0 |
 | Frontend tests / `tsc -b` / oxlint | 158/158 / clean / 9 warnings (pre-existing) | 0 / 0 / 0 |
-| **Full Linux rehearsal** (`linux_rehearsal.sh` on Ubuntu 24.04) | **NOT RUN.** It needs a disposable Ubuntu machine, or Docker Desktop (installed but not running), plus downloads of the image, PGDG, Node and Caddy. It remains required before G1 (Stage 8 R4). | — |
+| **Full Linux rehearsal** (`linux_rehearsal.sh` on Ubuntu 24.04) | **NOT RUN.** It needs a disposable Ubuntu machine, or Docker Desktop (installed but not running), plus downloads of the image, PGDG, Node and Caddy. It remains required before G1 (Stage 8 R4). | — *Update 14 Dec: run afterwards with approval; 45/45, see section 12.* |
 
 ### 11.2 Final commit plan (verified against the working tree)
 
@@ -347,8 +347,44 @@ The 54 planned files equal the working tree's changed and new files exactly, wit
 - the commits and the push (G4);
 - pinning 0007–0011 (G6);
 - applying 0007–0013 to any kept database (G1);
-- the full Linux rehearsal;
+- the full Linux rehearsal; *(update 14 Dec: done in a disposable container, 45/45, section 12; S5 with systemd and the run on the server remain)*
 - the browser UI checks (section 9 checklist on an isolated stack at 0013; not run since the Phase 2 fixes, and never for the Q-15 handover flow);
 - Tier 2 roster validation;
 - the seed (G2);
 - Stage 8.
+
+---
+
+## 12. Full Ubuntu 24.04 rehearsal (14 Dec 2026)
+
+Run with approval in a **disposable Docker container** (bridge network, no published ports, no mounts, not privileged),
+from a `git archive` of HEAD `3945905` plus the fixes below, with the verified schema-only backup (0 rows). Ports 5432,
+5433 and 5491 were never contacted; no kept database, seed or roster data was used. Each container was removed
+afterwards, and the user's own Docker containers and images were left as they were.
+
+| Item | Result |
+|---|---|
+| OS / PostgreSQL | Ubuntu **24.04.5 LTS** / PostgreSQL **19.0** (PGDG `19.0-2.pgdg24.04+1`, stable); Node v22.24.0; Caddy v2.11.9 |
+| **Final result (run 3)** | **45/45, exit 0** (`--no-systemd`) |
+| Release rehearsal on Linux (A1) | **48/48** |
+| Release verification (D12) | **32/32** at release level 0013 |
+| Backup verification (A2 live backup, B5 nightly backup) | **VERIFY\|OK** both |
+| Checksums (D4) | **16/16** |
+| Runs | 1: **40/45** (A1, A2, B5, H3, P1 failed); 2: **44/45** (A2); 3: **45/45** |
+| S5 systemd unit hardening | **NOT RUN**: a container has no systemd. Outstanding on a real VM or the server. |
+
+**Fixes (approved; uncommitted, 24 lines added, 8 removed):**
+
+| Finding | Cause | Fix |
+|---|---|---|
+| A1, A2, B5 (run 1) | `tests/db/lib/throwaway_cluster.sh` did not set `unix_socket_directories`; an unprivileged user cannot create the lock file in `/var/run/postgresql` | On Linux only, `-c unix_socket_directories='$WORK'` (the private work folder); Windows unchanged |
+| H3 (run 1) | `deploy/Caddyfile`: `header @index` is matched on the request path before `try_files`, so deep links got no `Cache-Control: no-cache` | `@notassets not path /assets/*` gets `no-cache`; `/assets/*` stays immutable |
+| P1 (run 1) | False positive: the word "password" in the template's comments | `linux_rehearsal.sh`: non-comment lines must not mention a password or put one in a URL, **and** no real password from the password file may appear anywhere in the file (stricter than before) |
+| A2 (run 2) | `scripts/db/schema_fingerprint.sql` sorted four text keys by the database collation; Windows and Linux order `pgp_pub_decrypt(…)` / `pgp_pub_decrypt_bytea(…)` differently (17 of 48 positions), although all 48 functions were identical | `COLLATE "C"` on exactly the four text sort keys (constraints, triggers, functions, column grants); keys of type `name` already sort in C order; `data_digest.sql` and `inventory.sql` unchanged; no allowed difference added |
+
+**Regression and evidence:**
+- **Recorded fingerprints unchanged:** on a Windows throwaway (port 5487), the fixed script's output is **byte-identical** to the committed script's at 0006 and at 0013. The backup's `.expect` (dated 13 Dec 18:43) and `db/evidence/baseline/fingerprint-post-0005-0006.txt` were not regenerated.
+- **Windows regression:** `verify_backup.sh` on the approved backup `VERIFY|OK`; release rehearsal 48/48 (exit 0 each).
+- **Docker note:** Docker Desktop first failed to start (stale socket files in `%LOCALAPPDATA%\Docker\run`); it ran after the user restarted it. "Reset to factory defaults" was not used.
+
+**Still outstanding, each needing its own approval:** S5 and a rehearsal on the provisioned server (with systemd) before G1; browser UI checks; real roster validation (Tier 2); committing the four fixes; G0, G1 (0007–0013), G2 (seed), G3, G4 (push), G5, G6 (pin 0007–0011); Stage 8.

@@ -3,6 +3,8 @@
 -- Run in a read-only session and diff two outputs:
 --   $env:PGOPTIONS='-c default_transaction_read_only=on'
 --   psql -X -w -h localhost -p 5433 -U postgres -d hrdb27 -At -f scripts/db/schema_fingerprint.sql > before.txt
+-- Sort keys cast to text use COLLATE "C", so the same schema gives the same hashes on Windows
+-- (English_India.1252) and Linux (en_IN.UTF-8). Keys of type name already sort in C order.
 \set ON_ERROR_STOP on
 SET search_path = public;
 
@@ -16,18 +18,18 @@ SELECT 'columns|' || md5(string_agg(concat_ws(':', table_name, ordinal_position,
 FROM information_schema.columns WHERE table_schema = 'public';
 SELECT 'enums|' || md5(string_agg(t.typname || ':' || e.enumlabel || ':' || e.enumsortorder, ',' ORDER BY t.typname, e.enumsortorder))
 FROM pg_type t JOIN pg_enum e ON e.enumtypid = t.oid WHERE t.typnamespace = 'public'::regnamespace;
-SELECT 'constraints|' || md5(string_agg(conrelid::regclass::text || ':' || conname || ':' || pg_get_constraintdef(oid), ',' ORDER BY conrelid::regclass::text, conname))
+SELECT 'constraints|' || md5(string_agg(conrelid::regclass::text || ':' || conname || ':' || pg_get_constraintdef(oid), ',' ORDER BY conrelid::regclass::text COLLATE "C", conname))
 FROM pg_constraint WHERE connamespace = 'public'::regnamespace;
 SELECT 'indexes|' || md5(string_agg(indexdef, ',' ORDER BY indexname)) FROM pg_indexes WHERE schemaname = 'public';
-SELECT 'triggers|' || md5(string_agg(pg_get_triggerdef(oid) || ':' || tgenabled::text, ',' ORDER BY tgrelid::regclass::text, tgname))
+SELECT 'triggers|' || md5(string_agg(pg_get_triggerdef(oid) || ':' || tgenabled::text, ',' ORDER BY tgrelid::regclass::text COLLATE "C", tgname))
 FROM pg_trigger WHERE NOT tgisinternal;
 SELECT 'functions|' || md5(string_agg(pg_get_functiondef(oid) || ':' || prosecdef || ':' || coalesce(proconfig::text, '')
-         || ':' || coalesce(proacl::text, '') || ':' || pg_get_userbyid(proowner), ',' ORDER BY oid::regprocedure::text))
+         || ':' || coalesce(proacl::text, '') || ':' || pg_get_userbyid(proowner), ',' ORDER BY oid::regprocedure::text COLLATE "C"))
 FROM pg_proc WHERE pronamespace = 'public'::regnamespace;
 SELECT 'tables_owner_rls_acl|' || md5(string_agg(relname || ':' || relkind::text || ':' || pg_get_userbyid(relowner) || ':'
          || relrowsecurity || relforcerowsecurity || ':' || coalesce(relacl::text, ''), ',' ORDER BY relname))
 FROM pg_class WHERE relnamespace = 'public'::regnamespace;
-SELECT 'column_acl|' || md5(coalesce(string_agg(attrelid::regclass::text || '.' || attname || ':' || attacl::text, ',' ORDER BY attrelid::regclass::text, attnum), ''))
+SELECT 'column_acl|' || md5(coalesce(string_agg(attrelid::regclass::text || '.' || attname || ':' || attacl::text, ',' ORDER BY attrelid::regclass::text COLLATE "C", attnum), ''))
 FROM pg_attribute WHERE attacl IS NOT NULL AND attrelid IN (SELECT oid FROM pg_class WHERE relnamespace = 'public'::regnamespace);
 SELECT 'schema_acl|' || md5(string_agg(nspname || ':' || pg_get_userbyid(nspowner) || ':' || coalesce(nspacl::text, ''), ',' ORDER BY nspname))
 FROM pg_namespace WHERE nspname !~ '^pg_' AND nspname <> 'information_schema';

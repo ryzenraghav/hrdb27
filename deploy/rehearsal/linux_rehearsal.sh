@@ -228,9 +228,17 @@ check N2 "only Caddy listens on all interfaces (80, 443), plus SSH (22)" \
   "$(ok "$( [ -z "$(echo "$L" | grep -vE '^(127\.|\[::1\]|127\.0\.0\.53|127\.0\.0\.54)' | grep -vE ':(22|80|443)$')" ] && echo y)")"
 
 # ---- P. Permissions --------------------------------------------------------------------------------
+# "Holds no password": no setting (non-comment line) names a password or puts one in a URL, and no
+# actual password from the password file appears anywhere in the file, comments included. (The
+# template's comments say where passwords live, so the bare word is allowed there.)
+envpw() {
+  grep -v '^[[:space:]]*#' /etc/hrdb/backend.env | grep -qiE 'password|postgresql://[^@]*:[^@]*@' && return 1
+  for pw in $(cut -d: -f5 /etc/hrdb/pgpass); do grep -qF -- "$pw" /etc/hrdb/backend.env && return 1; done
+  return 0
+}
 check P1 "/etc/hrdb/pgpass is hrdb:hrdb 0600; backend.env is root:hrdb 0640 and holds no password" \
   "$(ok "$( [ "$(stat -c '%U:%G %a' /etc/hrdb/pgpass)" = 'hrdb:hrdb 600' ] && [ "$(stat -c '%U:%G %a' /etc/hrdb/backend.env)" = 'root:hrdb 640' ] \
-           && ! grep -qiE 'password|postgresql://[^@]*:[^@]*@' /etc/hrdb/backend.env && echo y)")"
+           && envpw && echo y)")"
 check P2 "the backend refuses PGPASSWORD (passwords only from the password file)" \
   "$(ok "$(cd /opt/hrdb/backend && set -a && . /etc/hrdb/backend.env && set +a && PGPASSWORD=x PORT=3999 timeout 20 node dist/server.js 2>&1 | grep -qi 'PGPASSWORD' && echo y)")"
 

@@ -23,6 +23,38 @@
 > Sections below are kept as the 2026-12-13 record unless marked "Update 2026-12-14". See
 > `db/plans/20261214_m1_q15_proposal.md` (section 4) and `db/plans/20261214_pre_release_review.md`.
 
+> **Update 2026-12-14 (full Ubuntu 24.04 rehearsal).** `deploy/rehearsal/linux_rehearsal.sh` was run, unchanged
+> apart from the fixes below, in a **disposable Docker container**: Ubuntu **24.04.5 LTS**, PostgreSQL **19.0**
+> (PGDG `19.0-2.pgdg24.04+1`, a stable release), Node v22.24.0, Caddy v2.11.9. The container used Docker's bridge
+> network with no published ports, no mounts and no privileges, received a `git archive` of the committed tree
+> (no drafts, no `.env`) and the verified schema-only backup (0 rows). Ports 5432, 5433 and 5491 were never contacted
+> and no kept database was used.
+> - **Final result: 45/45, exit 0** (run 3). Nested release rehearsal (A1) **48/48**; release verification (D12)
+>   **32/32** at release level 0013; backup verification (A2 and B5) **VERIFY|OK**; checksums (D4) **16/16**.
+> - **Runs:** 1 = 40/45; 2 = 44/45; 3 = 45/45. Each failure was diagnosed and fixed with approval, never bypassed:
+>   - A1, A2, B5 (run 1): `tests/db/lib/throwaway_cluster.sh` did not set `unix_socket_directories`, so an
+>     unprivileged user could not start a throwaway cluster on Linux (lock file in `/var/run/postgresql`). Fixed:
+>     on Linux only, the socket goes in the private `$WORK`.
+>   - H3 (run 1): in `deploy/Caddyfile`, `header @index` matched the request path before `try_files`, so deep links
+>     lacked `Cache-Control: no-cache`. Fixed: everything except `/assets/*` gets `no-cache`.
+>   - P1 (run 1): a false positive. The check matched the word "password" in the template's comments. Fixed and
+>     made stricter: settings must not mention a password, and no real password may appear anywhere in the file.
+>   - A2 (run 2): `scripts/db/schema_fingerprint.sql` ordered four text sort keys (constraints, triggers, functions,
+>     column grants) by the database collation, so the hashes differed between Windows (`English_India.1252`) and
+>     Linux (`en_IN.UTF-8`): `pgp_pub_decrypt(...)` sorts differently from `pgp_pub_decrypt_bytea(...)`. The 48
+>     functions were identical. Fixed with `COLLATE "C"` on exactly those four keys; `data_digest.sql` and
+>     `inventory.sql` were already locale-independent and are unchanged. No allowed difference was added.
+> - **Recorded fingerprints unchanged:** on a Windows throwaway, the fixed script's output is byte-identical to the
+>   committed script's, both at 0006 (the backup as restored) and at 0013. The backup's `.expect` file and
+>   `db/evidence/baseline/fingerprint-post-0005-0006.txt` were not regenerated and remain valid.
+> - **Windows regression after the fixes:** `verify_backup.sh` on the approved backup `VERIFY|OK`; release
+>   rehearsal 48/48 (both exit 0).
+> - **Not covered:** **S5** (systemd unit hardening) was **NOT run**, because a container has no systemd
+>   (`--no-systemd`); it must be run on a real VM or the server. The four fixes are **uncommitted**.
+> - **Still separately gated or outstanding:** G0, G1 (now 0007–0013), G2 (seed), G3, G4 (push), G5, G6 (pin
+>   0007–0011); browser UI checks; real roster validation; Stage 8 itself. Repeat the rehearsal on the provisioned
+>   server, with systemd, before G1 (R4).
+
 ## Verdict: **NOT READY**
 
 Nothing is deployed, and live `hrdb27` is unchanged at migration 0006 with no users. The release has been **prepared and rehearsed**; every remaining step is behind an approval gate (section 9), and some steps need decisions or resources that only the owner can provide:
@@ -202,7 +234,7 @@ With `-v expect_seed=on` it adds the user-structure checks: 6 teams, 2/6/84 acti
 | Backend integration at 0010, 0009, 0008 | 73/73 each (Stage 8 morning run) | |
 | Backend integration at 0011 | 14 failures | **Expected.** The suite sets `app.user_id` directly and pins the pre-0011 policy text; it does not support 0011. e2e covers 0011. |
 | Pilot tests 1–12 on a deployed site | **NOT RUN** | needs deployment |
-| Linux locale (`en_IN.UTF-8` / `C.UTF-8`) | **NOT VERIFIED** | Every test ran on Windows (`English_India.1252`). The rehearsal must be repeated on the server before the live writes (gate G1 verification). |
+| Linux locale (`en_IN.UTF-8` / `C.UTF-8`) | **NOT VERIFIED** | Every test ran on Windows (`English_India.1252`). The rehearsal must be repeated on the server before the live writes (gate G1 verification). *Update 2026-12-14: verified in a disposable Ubuntu 24.04 container at `en_IN.UTF-8` (45/45; see the update at the top). The run on the actual server, with systemd (S5), remains.* |
 
 ## 7. Hosting recommendation and production configuration
 
@@ -224,7 +256,7 @@ It runs the same stack that was tested (PostgreSQL 19, a real `postgres` superus
 - **No real superuser on managed providers.** Migration 0011 refuses unless run by `postgres`, the post-checks require postgres ownership, the 0009 rollback uses a server-side `COPY` to file, and seed provisioning checks `pg_hba`.
 - **Render free tier:** web services spin down after 15 minutes idle, and free Postgres expires after 30 days ([gregale.dev](https://gregale.dev/articles/does-render-free-tier-sleep), [justinmckelvey.com](https://justinmckelvey.com/blog/is-render-free)).
 - **Vercel** rewrites can proxy `/api` to an external backend ([docs](https://vercel.com/docs/routing/rewrites)). It is usable for the frontend, but passing `Set-Cookie` through the rewrite is **not verified**, and it adds a second provider. It is not recommended for the pilot.
-- **PGDG packages:** the repository supports Ubuntu 24.04 ([postgresql.org](https://www.postgresql.org/download/linux/ubuntu/)). Only 19 *beta* packages were found in search, so a stable `postgresql-19` package **must be confirmed** before provisioning. Do not pilot on a beta.
+- **PGDG packages:** the repository supports Ubuntu 24.04 ([postgresql.org](https://www.postgresql.org/download/linux/ubuntu/)). Only 19 *beta* packages were found in search, so a stable `postgresql-19` package **must be confirmed** before provisioning. Do not pilot on a beta. *Update 2026-12-14: PGDG offers stable `postgresql-19` `19.0-2.pgdg24.04+1` for Ubuntu 24.04 (rehearsal check I2).*
 - **Hetzner** CX23 is about €5.49–5.99 a month after the June 2026 price change ([bitdoze](https://www.bitdoze.com/hetzner-cloud-cost-optimized-plans/)), with EU locations. An Indian region (for example DigitalOcean BLR1) has lower latency; its price is **not verified**.
 
 **The laptop is not a host.** It sleeps, and it has no public address that should be used.
@@ -352,7 +384,7 @@ None of these changes a business rule, RLS, authorization or validation.
 | R1 | Not deployed; no real sign-in or pilot test has run | gates G0–G5 |
 | R2 | Q-15 undecided: plain deactivation leaves contacts with an inactive owner | pilot rule: handover only; restore to an inactive owner is refused (HRD09). *Update 2026-12-14: decided; the backend refuses it now, the database once 0013 is applied (G1).* |
 | R3 | Whoever holds **both** database logins (`hrdb_app` and `hrdb_login`) can mint sessions | both passwords live only in the server's 0600 pgpass. Closing it fully needs Google token verification inside the database (Stage 7 residual). |
-| R4 | Only Windows (`English_India.1252`) was tested | repeat the rehearsal on the Linux server before G1 |
+| R4 | Only Windows (`English_India.1252`) was tested | repeat the rehearsal on the Linux server before G1. *Update 2026-12-14: passed 45/45 in a disposable Ubuntu 24.04 container; S5 (systemd) and the run on the server remain.* |
 | R5 | Single server: database, app and backups on one machine | daily off-host copy and a weekly restore test (`deploy/README.md` section 5) |
 | R6 | CSP is report-only at first | enforce it after the sign-in is checked in a browser |
 | R7 | The O5 race test is timing-sensitive under load | passes alone (90/90) |

@@ -78,7 +78,11 @@ tc_init() {
 }
 
 tc_start() {
-  "$PGBIN/pg_ctl" -D "$WORK/data" -l "$WORK/server.log" -o "-p $PORT -c listen_addresses=127.0.0.1" -w start >/dev/null \
+  # Linux: the server's socket and lock file go in the private $WORK. The packaged default,
+  # /var/run/postgresql, belongs to postgres, so an unprivileged user could not start a cluster.
+  # Every connection here uses -h 127.0.0.1. Windows keeps its default (no Unix socket).
+  local sock=""; tc_is_windows || sock=" -c unix_socket_directories='$WORK'"
+  "$PGBIN/pg_ctl" -D "$WORK/data" -l "$WORK/server.log" -o "-p $PORT -c listen_addresses=127.0.0.1$sock" -w start >/dev/null \
     || die "cluster did not start"
 }
 tc_stop() { "$PGBIN/pg_ctl" -D "$WORK/data" -m fast -w stop >/dev/null 2>&1; }
