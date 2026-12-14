@@ -5,6 +5,10 @@
  * session token to a user id held server-side, which is what the real session lookup will do.
  * Routes then use request.withUserTransaction, which can only take the identity from
  * request.auth. Nothing is written to the database.
+ *
+ * The stand-in identity carries no session token, so from migration 0011 the database does not
+ * accept it as an identity (current_app_user_id() is NULL: it fails closed); the raw setting still
+ * shows which user each request ran for, which is what the isolation tests check.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FastifyPluginAsync, FastifyRequest } from 'fastify';
@@ -13,6 +17,7 @@ import { setRequestIdentity } from '../../src/auth/requestContext.js';
 import type { TrustedUserId } from '../../src/auth/identity.js';
 import { integrationConfig } from '../helpers/config.js';
 import { newUserId } from '../helpers/ids.js';
+import { expectedHelperIdentity, hasVerifiedIdentity } from '../helpers/migration.js';
 
 // Server-side "session store" for the test: token -> user id.
 const sessions = new Map<string, TrustedUserId>();
@@ -50,9 +55,11 @@ const testRoutes: FastifyPluginAsync = async (app) => {
 };
 
 let app: App;
+let verified = false;
 
 beforeAll(async () => {
   app = await buildApp({ config: integrationConfig(), extraPlugins: [testRoutes] });
+  verified = await hasVerifiedIdentity(app.db);
 });
 
 afterAll(async () => {
@@ -64,7 +71,7 @@ describe('request.withUserTransaction', () => {
     const res = await app.inject({ method: 'GET', url: '/__test/whoami', headers: { 'x-test-session': 'session-0' } });
     expect(res.statusCode).toBe(200);
     const u = sessionUser('session-0');
-    expect(res.json()).toEqual({ setting: u, helper: u, again: u });
+    expect(res.json()).toEqual({ setting: u, helper: expectedHelperIdentity(verified, u), again: u });
   });
 
   it('returns 401 without touching the database when the request is not authenticated', async () => {
@@ -94,7 +101,7 @@ describe('request.withUserTransaction', () => {
     });
     expect(res.statusCode).toBe(200);
     const u = sessionUser('session-1');
-    expect(res.json()).toEqual({ setting: u, helper: u, again: u });
+    expect(res.json()).toEqual({ setting: u, helper: expectedHelperIdentity(verified, u), again: u });
     expect(res.body).not.toContain(victim);
 
     const viaPath = await app.inject({ method: 'GET', url: `/__test/whoami/${victim}`, headers: { 'x-test-session': 'session-1' } });
@@ -130,7 +137,7 @@ describe('request.withUserTransaction', () => {
     responses.forEach((res, i) => {
       const u = sessionUser(tokens[i]!);
       expect(res.statusCode).toBe(200);
-      expect(res.json()).toEqual({ setting: u, helper: u, again: u });
+      expect(res.json()).toEqual({ setting: u, helper: expectedHelperIdentity(verified, u), again: u });
     });
     expect(app.db.totalCount).toBeLessThanOrEqual(10);
   });

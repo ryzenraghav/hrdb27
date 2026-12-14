@@ -11,6 +11,7 @@ import { assertSafeRole } from '../../src/db/roleGuard.js';
 import { createPasswordResolver } from '../../src/db/passwordFile.js';
 import type { AppConfig } from '../../src/config/env.js';
 import { integrationConfig } from '../helpers/config.js';
+import { hasVerifiedIdentity } from '../helpers/migration.js';
 import { newUserId } from '../helpers/ids.js';
 import { withUserTransaction } from '../../src/db/transaction.js';
 
@@ -80,19 +81,29 @@ describe('connection as hrdb_app', () => {
     ]);
   });
 
-  it('limits hr_pitch DELETE to EDs and admins with a single policy (catalog check only)', async () => {
+  // The database policy admitted EDs and admins (0004); 0011 wrapped the helper in a scalar
+  // sub-select (an InitPlan, evaluated once per statement). Migration 0012 (M-1, approved
+  // 2026-12-14) makes it Admin-only, matching the backend (authz/policy.ts: pitch.write).
+  it('limits hr_pitch DELETE with a single policy: EDs and admins before 0012, admins only from it (catalog check only)', async () => {
     const { rows } = await app.db.query<{ policyname: string; permissive: string; roles: string; qual: string }>(
       `SELECT policyname, permissive, roles::text AS roles, qual
          FROM pg_policies WHERE schemaname = 'public' AND tablename = 'hr_pitch' AND cmd IN ('DELETE', 'ALL')`,
     );
+    const verified = await hasVerifiedIdentity(app.db);
+    const role = verified ? '( SELECT current_app_user_role() AS current_app_user_role)' : 'current_app_user_role()';
+    const adminOnly = verified && rows[0]?.qual === `(${role} = 'admin'::user_role)`;
     expect(rows).toEqual([
       {
         policyname: 'hr_pitch_delete_policy',
         permissive: 'PERMISSIVE',
         roles: '{hrdb_app}',
-        qual: "(current_app_user_role() = ANY (ARRAY['ed'::user_role, 'admin'::user_role]))",
+        qual: adminOnly ? `(${role} = 'admin'::user_role)` : `(${role} = ANY (ARRAY['ed'::user_role, 'admin'::user_role]))`,
       },
     ]);
+    // 0012 is either wholly applied or not at all; the level test in authz.test.ts pins which.
+    const expected = process.env.HRDB_EXPECTED_MIGRATION;
+    if (expected === '0012' || expected === '0013') expect(adminOnly).toBe(true);
+    else if (expected !== undefined && expected !== '') expect(adminOnly).toBe(false);
   });
 
   it('sees no rows without an identity (RLS is in force)', async () => {
@@ -163,6 +174,8 @@ describe('GET /health/ready against hrdb27', () => {
   it('reports 503 unreachable when the database port is wrong', async () => {
     const bad = integrationConfig({
       DATABASE_URL: 'postgresql://hrdb_app@127.0.0.1:5499/hrdb27',
+      // From 0011 the run may set LOGIN_DATABASE_URL, which must name the same server.
+      ...(process.env.LOGIN_DATABASE_URL ? { LOGIN_DATABASE_URL: 'postgresql://hrdb_login@127.0.0.1:5499/hrdb27' } : {}),
       DB_CONNECTION_TIMEOUT_MS: '1500',
     });
     const badApp = await buildApp({ config: bad });

@@ -302,8 +302,32 @@ function validateRow(get: (c: ImportColumn) => string): { contact: ValidContact 
   return { contact: { hrName, company, phone, email, interviewMode, hrCount, transport, internship, address }, errors };
 }
 
+/**
+ * QA-01 (Phase 2): text that was decoded with the wrong character set. U+FFFD is what a decoder
+ * writes in place of bytes it could not read (an Excel "CSV (Comma delimited)" file read as UTF-8
+ * turns "René" into "Ren�"); U+0080-U+009F are C1 control characters, which appear when Windows
+ * text is read as ISO-8859-1. Neither occurs in a real name, company or address, and importing them
+ * would store mangled text for good, so the whole file is refused and nothing is imported.
+ */
+const MISDECODED = /[�\u0080-\u009F]/;
+
+export const ENCODING_MESSAGE =
+  'Some characters in this file could not be read (the file is not UTF-8, or was damaged by a conversion). ' +
+  'In Excel, save it as "CSV UTF-8 (Comma delimited)" and upload it again.';
+
+/** The line (1 = header) of the first mis-decoded character, or null when the text is clean. */
+export function findMisdecodedLine(csv: string): number | null {
+  const at = csv.search(MISDECODED);
+  if (at < 0) return null;
+  let line = 1;
+  for (let i = 0; i < at; i++) if (csv.charCodeAt(i) === 10) line++;
+  return line;
+}
+
 /** Reads, maps, validates and de-duplicates the file. File-level problems are a 422 for the whole file. */
 export function parseImportFile(csv: string): ParsedFile {
+  const badLine = findMisdecodedLine(csv);
+  if (badLine !== null) throw new UnprocessableError('invalid_encoding', `${ENCODING_MESSAGE} First problem on line ${badLine}.`);
   let parsed: { records: string[][]; lines: number[] };
   try {
     parsed = parseCsv(csv, { maxRecords: MAX_IMPORT_ROWS, maxFields: 60, maxFieldLength: 5000 });

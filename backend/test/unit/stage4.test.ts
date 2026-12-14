@@ -13,7 +13,7 @@ import { csvField, neutraliseFormula, parseCsv, UTF8_BOM, writeCsv } from '../..
 import { AuditListQuery } from '../../src/modules/audit/audit.service.js';
 import { ExportBody, exportContacts } from '../../src/modules/contacts/export.service.js';
 import {
-  ImportCommitBody, importTemplate, normaliseHeader, parseImportFile, RateLimiter,
+  findMisdecodedLine, ImportCommitBody, importTemplate, normaliseHeader, parseImportFile, RateLimiter,
 } from '../../src/modules/contacts/import.service.js';
 import { ContactDeleteBody, deleteContact } from '../../src/modules/contacts/lifecycle.service.js';
 import { TransferCommitBody, TransferPreviewBody } from '../../src/modules/contacts/transfers.service.js';
@@ -101,6 +101,40 @@ describe('import: headers, validation, duplicates', () => {
     ['a malformed file', file('hr_name,phone,company', '"a,1,c'), 'malformed_csv'],
   ])('refuses %s for the whole file', (_l, text, code) => {
     expect(() => parseImportFile(text)).toThrow(expect.objectContaining({ code, statusCode: 422 }));
+  });
+
+  // QA-01 (Phase 2): mis-decoded text is refused for the whole file instead of being stored.
+  it('keeps accented and non-Latin names exactly as written (René, Société, Zoë, Tamil, Hindi), with or without a BOM', () => {
+    for (const prefix of ['', UTF8_BOM]) {
+      const f = parseImportFile(prefix + file('hr_name,phone,company,address',
+        'René Dupont,9876543210,Société Générale,Zoë Street',
+        'செயற்கை நுண்ணறிவு,9876543211,தமிழ் நிறுவனம்,சென்னை',
+        'राहुल शर्मा,9876543212,Crème Brûlée Pvt Ltd,Ñandú Road'));
+      expect(f.rows.map((r) => r.status)).toEqual(['new', 'new', 'new']);
+      expect(f.rows.map((r) => [r.contact!.hrName, r.contact!.company, r.contact!.address])).toEqual([
+        ['René Dupont', 'Société Générale', 'Zoë Street'],
+        ['செயற்கை நுண்ணறிவு', 'தமிழ் நிறுவனம்', 'சென்னை'],
+        ['राहुल शर्मा', 'Crème Brûlée Pvt Ltd', 'Ñandú Road'],
+      ]);
+    }
+  });
+
+  it.each([
+    ['a replacement character (a Windows-1252 file read as UTF-8)', 'Ren\uFFFD,9876543210,Soci\uFFFDt\uFFFD', 2],
+    ['a C1 control character (Windows text read as ISO-8859-1)', 'ok,9876543210,c\nRen\u0092s,9876543211,c', 3],
+  ])('refuses %s for the whole file, naming the line but not the value', (_l, rows, line) => {
+    const text = file('hr_name,phone,company', rows);
+    expect(findMisdecodedLine(text)).toBe(line);
+    let caught: { code?: string; statusCode?: number; message?: string } = {};
+    try { parseImportFile(text); } catch (e) { caught = e as typeof caught; }
+    expect(caught).toMatchObject({ code: 'invalid_encoding', statusCode: 422 });
+    expect(caught.message).toContain(`line ${line}`);
+    expect(caught.message).toContain('CSV UTF-8');
+    expect(caught.message).not.toContain('Ren');
+  });
+
+  it('a clean file has no mis-decoded line', () => {
+    expect(findMisdecodedLine(file('hr_name,phone,company', 'René,9876543210,€ Corp — “quoted”'))).toBeNull();
   });
 
   it('row errors name the column and rule, never the value', () => {

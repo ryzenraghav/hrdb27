@@ -8,10 +8,12 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { buildApp, type App } from '../../src/app.js';
 import { InactiveAccountError, loadActor } from '../../src/authz/actor.js';
 import { translateDbError } from '../../src/db/pgErrors.js';
-import { withUserTransaction } from '../../src/db/transaction.js';
+import { SessionNotVerifiedError, withUserTransaction } from '../../src/db/transaction.js';
+import { generateSessionToken, hashSessionToken } from '../../src/auth/sessionToken.js';
 import { integrationConfig } from '../helpers/config.js';
 import { testVerifier } from '../helpers/googleTokens.js';
 import { newUserId } from '../helpers/ids.js';
+import { hasVerifiedIdentity } from '../helpers/migration.js';
 
 const ORIGIN = 'http://localhost:5173';
 let app: App;
@@ -41,9 +43,24 @@ describe('B4 data routes on hrdb27 (hrdb_app)', () => {
 });
 
 describe('actor loading and refusals in the real database (rolled back)', () => {
-  it('an identity with no active users row has no role: 401 account_inactive', async () => {
+  it('an identity with no active users row has no role: 401 account_inactive (from 0011 a hand-set identity is refused outright)', async () => {
     const userId = newUserId();
-    await expect(withUserTransaction(app.db, userId, (tx) => loadActor(tx, userId), { readOnly: true })).rejects.toBeInstanceOf(InactiveAccountError);
+    // Probe first: the attempt's promise must not exist (and reject) before something awaits it.
+    const verified = await hasVerifiedIdentity(app.db);
+    const attempt = withUserTransaction(app.db, userId, (tx) => loadActor(tx, userId), { readOnly: true });
+    if (!verified) {
+      await expect(attempt).rejects.toBeInstanceOf(InactiveAccountError);
+      return;
+    }
+    // 0011: without a session the database gives the transaction no identity at all, so no actor
+    // is ever loaded, not even a role-less one; the request fails before any data is read.
+    await expect(attempt).rejects.toThrow('Transaction identity does not match the authenticated user');
+    // A session token the database does not know: 401 before the callback runs.
+    let ran = false;
+    await expect(
+      withUserTransaction(app.db, userId, async () => { ran = true; }, { readOnly: true, tokenHash: hashSessionToken(generateSessionToken()) }),
+    ).rejects.toBeInstanceOf(SessionNotVerifiedError);
+    expect(ran).toBe(false);
   });
 
   it('the database\'s own refusal of an unknown user\'s write maps to 403 (rolled back)', async () => {
@@ -80,6 +97,7 @@ describe('actor loading and refusals in the real database (rolled back)', () => 
  * Migration state of hrdb27 (read-only, as hrdb_app; catalogs only). Each of 0005 and 0006 must be
  * exactly one reviewed version, wholly present or wholly absent, never partial or edited; and the
  * level must be the one this run expects:
+ *   HRDB_EXPECTED_MIGRATION=0011  (0005-0011 applied: a throwaway copy; 0007-0011 are NOT applied to hrdb27)
  *   HRDB_EXPECTED_MIGRATION=0010  (0005-0010 applied: a throwaway copy; 0007-0010 are NOT applied to hrdb27)
  *   HRDB_EXPECTED_MIGRATION=0009  (0005-0009 applied: a throwaway copy; 0007-0009 are NOT applied to hrdb27)
  *   HRDB_EXPECTED_MIGRATION=0008  (0005-0008 applied: a throwaway copy; 0007 and 0008 are NOT applied to hrdb27)
@@ -92,7 +110,11 @@ describe('actor loading and refusals in the real database (rolled back)', () => 
  * copy on 2026-12-12 (db/plans/20261212_initial_user_seed.md); 0008's from a throwaway copy on
  * 2026-12-13 (db/plans/20261213_stage3_backend_correctness.md); 0009's from a throwaway copy on
  * 2026-12-13 (db/plans/20261213_stage4_missing_features.md); 0010's from a throwaway copy on
- * 2026-12-13 (db/plans/20261213_stage6_critical_fixes.md).
+ * 2026-12-13 (db/plans/20261213_stage6_critical_fixes.md); 0011's from throwaway copies built from the
+ * checksum-verified migration files on 2026-12-13 (db/plans/20261213_phase2_qa_report.md). 0011 deliberately
+ * rewrites parts of 0005 and 0009 (the contact insert policy and the 0009 policies are wrapped in
+ * scalar sub-selects; audit_log_stamp records the session; contact_restore gains a two-argument form):
+ * at 0011 those components must match the 0011 pins ('0005+0011', '0009+0011'), not the originals.
  *
  * NOTE: from Stage 3 the backend itself needs 0008 (it reads contacts.version), so the contact
  * routes only work against a database at level 0008. From Stage 4 the deletion, restore, audit
@@ -127,6 +149,20 @@ const PINS = {
   triggers0010: 'edbd0206b4830f9f5e96af269cb6574f',
   checks0010: 'fdec8a64f63646d1b3a03629af54ebc8',
   column0010: 'text notnull=false',
+  insert0005at0011: 'b4e7ddbab12a4141025142c56f8eda09',
+  functions0009at0011: 'audit_admin_change=7e5eb4c16c90c6dd51e77809e793f4f0,audit_contact_deletion=ff80973dd8938507679876efdfdabb4a,audit_log_append_only=278e80f9ed335ceb98fe07567bfa5d96,audit_log_stamp=34050129e45388022e0fcb4d98643ad6,contact_restore=e04ce188952292881f8da4bc3094c6e7,contact_restore=04bca273d52a3072a945e31f8e9b4eca,contact_soft_delete=bd77320abe9376dcb46358f09398f808,contacts_deleted_list=3c4bb503349d98d849cde3ff0f8a0c26',
+  policies0009at0011: 'ad6f4bc873d0d46386a3bcc2208021da',
+  functions0011: '742492215a7f386c4e5eede028384291',
+  grants0011: 'app:login_google=false,app:record_sign_in_denied=false,app:begin_request=true,login:login_google=true,login:record_sign_in_denied=true,login:begin_request=false',
+  // The three hr_pitch write policies (M-1): as 0004 created them, as 0011 left them (EDs and admins),
+  // and Admin-only from 0012.
+  pitch0004: 'df860cd26acd6259a046faa610d33601',
+  pitch0011: 'a7e258907caa733fe8e52c08941ab09a',
+  pitch0012: 'e7a126ff7fc5987e95c514b1660a4d17',
+  // Q-15: deactivation requires handover.
+  functions0013: 'contacts_owned_counts=2c5f01926c8742d75784d863973d3d1b:true:search_path=pg_catalog, pg_temp,users_deactivate_owns_no_contacts=14d555859d5c8fce98b5ae52bc617525:true:search_path=pg_catalog, pg_temp',
+  trigger0013: 'CREATE TRIGGER trg_users_deactivate_owns_no_contacts BEFORE UPDATE OF is_active ON public.users FOR EACH ROW WHEN ((old.is_active AND (NOT new.is_active))) EXECUTE FUNCTION public.users_deactivate_owns_no_contacts() [O]',
+  grants0013: 'app:counts=true,login:counts=false,public:counts=false,app:trigger_fn=false',
 } as const;
 
 interface StateRow {
@@ -136,6 +172,8 @@ interface StateRow {
   c8_checks: string; c8_version: string;
   c9_functions: string; c9_triggers: string; c9_policies: string; c9_checks: string; c9_indexes: string; c9_table: boolean;
   c10_functions: string; c10_triggers: string; c10_checks: string; c10_column: string;
+  c11_new: number; c11_functions: string; c11_grants: string;
+  c12_pitch: string; c13_functions: string; c13_trigger: string; c13_grants: string;
 }
 
 async function readMigrationState(): Promise<StateRow> {
@@ -193,7 +231,43 @@ async function readMigrationState(): Promise<StateRow> {
                         WHERE conname IN ('uploads_import_fingerprint_format', 'uploads_import_fingerprint_needs_key',
                           'uploads_import_fingerprint_required')), '') AS c10_checks,
              coalesce((SELECT format_type(a.atttypid, a.atttypmod) || ' notnull=' || a.attnotnull FROM pg_attribute a
-                        WHERE a.attrelid = 'public.uploads'::regclass AND a.attname = 'import_fingerprint' AND NOT a.attisdropped), '') AS c10_column`);
+                        WHERE a.attrelid = 'public.uploads'::regclass AND a.attname = 'import_fingerprint' AND NOT a.attisdropped), '') AS c10_column,
+             (SELECT count(*)::int FROM unnest(ARRAY[to_regprocedure('hrdb_auth.identity_mac(uuid,uuid)'), to_regprocedure('hrdb_auth.begin_request(bytea)'),
+                to_regprocedure('public.current_app_session_id()'), to_regprocedure('hrdb_auth.record_sign_in_denied(text,text)'),
+                to_regprocedure('public.users_admin_owns_no_contacts()'), to_regprocedure('public.contacts_owner_eligible_guard()'),
+                to_regprocedure('public.contacts_restore_owner_guard()'), to_regprocedure('public.contact_restore(uuid,uuid)'),
+                to_regprocedure('public.take_rate_limit(text,integer,integer)')]) AS f WHERE f IS NOT NULL) AS c11_new,
+             coalesce((SELECT md5(string_agg(p.oid::regprocedure::text || '=' || md5(p.prosrc) || ':' || p.prosecdef || ':' || coalesce(array_to_string(p.proconfig, ';'), ''),
+                                             E'\n' ORDER BY p.oid::regprocedure::text))
+                         FROM pg_proc p WHERE p.oid = ANY (ARRAY[to_regprocedure('hrdb_auth.identity_mac(uuid,uuid)'), to_regprocedure('hrdb_auth.begin_request(bytea)'),
+                           to_regprocedure('public.current_app_user_id()'), to_regprocedure('public.current_app_session_id()'),
+                           to_regprocedure('public.audit_log_stamp()'), to_regprocedure('hrdb_auth.record_sign_in_denied(text,text)'),
+                           to_regprocedure('public.enforce_team_membership_rules()'), to_regprocedure('public.validate_team_ed()'),
+                           to_regprocedure('public.users_admin_owns_no_contacts()'), to_regprocedure('public.contacts_owner_eligible_guard()'),
+                           to_regprocedure('public.contacts_restore_owner_guard()'), to_regprocedure('public.contact_restore(uuid,uuid)'),
+                           to_regprocedure('public.take_rate_limit(text,integer,integer)')]::oid[])), '') AS c11_functions,
+             CASE WHEN to_regrole('hrdb_login') IS NOT NULL AND to_regprocedure('hrdb_auth.begin_request(bytea)') IS NOT NULL THEN
+               'app:login_google=' || has_function_privilege('hrdb_app', to_regprocedure('hrdb_auth.login_google(text,text,bytea,interval,interval,text,inet)'), 'EXECUTE')
+               || ',app:record_sign_in_denied=' || has_function_privilege('hrdb_app', to_regprocedure('hrdb_auth.record_sign_in_denied(text,text)'), 'EXECUTE')
+               || ',app:begin_request=' || has_function_privilege('hrdb_app', to_regprocedure('hrdb_auth.begin_request(bytea)'), 'EXECUTE')
+               || ',login:login_google=' || has_function_privilege('hrdb_login', to_regprocedure('hrdb_auth.login_google(text,text,bytea,interval,interval,text,inet)'), 'EXECUTE')
+               || ',login:record_sign_in_denied=' || has_function_privilege('hrdb_login', to_regprocedure('hrdb_auth.record_sign_in_denied(text,text)'), 'EXECUTE')
+               || ',login:begin_request=' || has_function_privilege('hrdb_login', to_regprocedure('hrdb_auth.begin_request(bytea)'), 'EXECUTE')
+             ELSE '' END AS c11_grants,
+             coalesce((SELECT md5(string_agg(policyname || '|' || cmd || '|' || coalesce(qual, '') || '|' || coalesce(with_check, ''), E'\n' ORDER BY policyname))
+                         FROM pg_policies WHERE schemaname = 'public' AND tablename = 'hr_pitch'
+                          AND policyname IN ('hr_pitch_insert_policy', 'hr_pitch_update_policy', 'hr_pitch_delete_policy')), '') AS c12_pitch,
+             coalesce((SELECT string_agg(proname || '=' || md5(prosrc) || ':' || prosecdef || ':' || array_to_string(proconfig, ';'), ',' ORDER BY proname)
+                         FROM pg_proc WHERE pronamespace = 'public'::regnamespace
+                          AND proname IN ('users_deactivate_owns_no_contacts', 'contacts_owned_counts')), '') AS c13_functions,
+             coalesce((SELECT pg_get_triggerdef(oid) || ' [' || tgenabled::text || ']' FROM pg_trigger
+                        WHERE tgname = 'trg_users_deactivate_owns_no_contacts'), '') AS c13_trigger,
+             CASE WHEN to_regprocedure('public.contacts_owned_counts(uuid)') IS NOT NULL AND to_regrole('hrdb_login') IS NOT NULL THEN
+               'app:counts=' || has_function_privilege('hrdb_app', to_regprocedure('public.contacts_owned_counts(uuid)'), 'EXECUTE')
+               || ',login:counts=' || has_function_privilege('hrdb_login', to_regprocedure('public.contacts_owned_counts(uuid)'), 'EXECUTE')
+               || ',public:counts=' || EXISTS (SELECT 1 FROM pg_proc p, aclexplode(p.proacl) a WHERE p.oid = to_regprocedure('public.contacts_owned_counts(uuid)') AND a.grantee = 0)
+               || ',app:trigger_fn=' || has_function_privilege('hrdb_app', to_regprocedure('public.users_deactivate_owns_no_contacts()'), 'EXECUTE')
+             ELSE '' END AS c13_grants`);
     return rows[0]!;
   } finally {
     await client.query('ROLLBACK').catch(() => undefined);
@@ -205,6 +279,7 @@ async function readMigrationState(): Promise<StateRow> {
 function contactRulesVersion(s: StateRow): string {
   if (s.guard_src === PINS.guard0004 && s.guard_comment === '' && s.insert_policy === PINS.insert0004) return '0004';
   if (s.guard_src === PINS.guard0005 && s.guard_comment === PINS.comment0005 && s.insert_policy === PINS.insert0005) return '0005';
+  if (s.guard_src === PINS.guard0005 && s.guard_comment === PINS.comment0005 && s.insert_policy === PINS.insert0005at0011) return '0005+0011';
   return `not a reviewed version (guard ${s.guard_src}, marker "${s.guard_comment.slice(0, 22)}", insert policy ${s.insert_policy})`;
 }
 
@@ -237,6 +312,8 @@ function auditLifecycleVersion(s: StateRow): string {
   if (!s.c9_table && s.c9_functions === '' && s.c9_triggers === '' && s.c9_checks === '') return 'absent';
   if (s.c9_table && s.c9_functions === PINS.functions0009 && s.c9_triggers === PINS.triggers0009 && s.c9_policies === PINS.policies0009
       && s.c9_checks === PINS.checks0009 && s.c9_indexes === PINS.indexes0009) return '0009';
+  if (s.c9_table && s.c9_functions === PINS.functions0009at0011 && s.c9_triggers === PINS.triggers0009 && s.c9_policies === PINS.policies0009at0011
+      && s.c9_checks === PINS.checks0009 && s.c9_indexes === PINS.indexes0009) return '0009+0011';
   return `partial or not the reviewed version (functions ${s.c9_functions ? 'differ' : 'missing'}, triggers ${s.c9_triggers || 'missing'}, policies ${s.c9_policies}, checks ${s.c9_checks || 'missing'}, indexes ${s.c9_indexes})`;
 }
 
@@ -248,16 +325,41 @@ function concurrencyGuardsVersion(s: StateRow): string {
   return `partial or not the reviewed version (functions ${s.c10_functions ? 'differ' : 'missing'}, triggers ${s.c10_triggers || 'missing'}, checks ${s.c10_checks || 'missing'}, column ${s.c10_column || 'missing'})`;
 }
 
+/** 'absent' | '0011' for verified identity, trigger search paths, ownership integrity and the shared rate limit. */
+function verifiedIdentityVersion(s: StateRow): string {
+  if (s.c11_new === 0 && s.c11_grants === '') return 'absent';
+  if (s.c11_new === 9 && s.c11_functions === PINS.functions0011 && s.c11_grants === PINS.grants0011) return '0011';
+  return `partial or not the reviewed version (${s.c11_new} of 9 new functions, functions ${s.c11_functions}, grants ${s.c11_grants || 'missing'})`;
+}
+
+/** 'ed+admin' (0004 to 0011) | '0012' (Admin-only) for the hr_pitch write policies, or what is wrong. */
+function pitchWriteVersion(s: StateRow): string {
+  if (s.c12_pitch === PINS.pitch0004 || s.c12_pitch === PINS.pitch0011) return 'ed+admin';
+  if (s.c12_pitch === PINS.pitch0012) return '0012';
+  return `not a reviewed version (hr_pitch write policies ${s.c12_pitch || 'missing'})`;
+}
+
+/** 'absent' | '0013' for Q-15 (deactivation requires handover), or what is wrong. */
+function deactivationRuleVersion(s: StateRow): string {
+  if (s.c13_functions === '' && s.c13_trigger === '' && s.c13_grants === '') return 'absent';
+  if (s.c13_functions === PINS.functions0013 && s.c13_trigger === PINS.trigger0013 && s.c13_grants === PINS.grants0013) return '0013';
+  return `partial or not the reviewed version (functions ${s.c13_functions || 'missing'}, trigger ${s.c13_trigger || 'missing'}, grants ${s.c13_grants || 'missing'})`;
+}
+
 describe('hrdb27 migration state (read-only)', () => {
   const expected = process.env.HRDB_EXPECTED_MIGRATION || '0006'; // unset or empty: hrdb27's recorded state
+  const E = ['ed+admin', 'absent'];
   const want = {
-    '0004': ['0004', 'absent', 'absent', 'absent', 'absent', 'absent'], '0005': ['0005', 'absent', 'absent', 'absent', 'absent', 'absent'],
-    '0006': ['0005', '0006', 'absent', 'absent', 'absent', 'absent'], '0007': ['0005', '0006', '0007', 'absent', 'absent', 'absent'],
-    '0008': ['0005', '0006', '0007', '0008', 'absent', 'absent'], '0009': ['0005', '0006', '0007', '0008', '0009', 'absent'],
-    '0010': ['0005', '0006', '0007', '0008', '0009', '0010'],
+    '0004': ['0004', 'absent', 'absent', 'absent', 'absent', 'absent', 'absent', ...E], '0005': ['0005', 'absent', 'absent', 'absent', 'absent', 'absent', 'absent', ...E],
+    '0006': ['0005', '0006', 'absent', 'absent', 'absent', 'absent', 'absent', ...E], '0007': ['0005', '0006', '0007', 'absent', 'absent', 'absent', 'absent', ...E],
+    '0008': ['0005', '0006', '0007', '0008', 'absent', 'absent', 'absent', ...E], '0009': ['0005', '0006', '0007', '0008', '0009', 'absent', 'absent', ...E],
+    '0010': ['0005', '0006', '0007', '0008', '0009', '0010', 'absent', ...E],
+    '0011': ['0005+0011', '0006', '0007', '0008', '0009+0011', '0010', '0011', ...E],
+    '0012': ['0005+0011', '0006', '0007', '0008', '0009+0011', '0010', '0011', '0012', 'absent'],
+    '0013': ['0005+0011', '0006', '0007', '0008', '0009+0011', '0010', '0011', '0012', '0013'],
   }[expected];
 
-  it('HRDB_EXPECTED_MIGRATION is 0004, 0005, 0006, 0007, 0008, 0009 or 0010', () => {
+  it('HRDB_EXPECTED_MIGRATION is 0004, 0005, 0006, 0007, 0008, 0009, 0010, 0011, 0012 or 0013', () => {
     expect(want, `HRDB_EXPECTED_MIGRATION=${expected}`).toBeDefined();
   });
 
@@ -277,11 +379,23 @@ describe('hrdb27 migration state (read-only)', () => {
     expect(contactIntegrityVersion(await readMigrationState())).toBe(want?.[3]);
   });
 
-  it(`the audit log and contact lifecycle are ${want?.[4] === '0009' ? 'exactly the reviewed 0009 version' : 'wholly absent (0009 not applied)'}`, async () => {
+  it(`the audit log and contact lifecycle are ${want?.[4]?.startsWith('0009') ? `exactly the reviewed ${want[4]} version` : 'wholly absent (0009 not applied)'}`, async () => {
     expect(auditLifecycleVersion(await readMigrationState())).toBe(want?.[4]);
   });
 
   it(`the concurrency and ownership guards are ${want?.[5] === '0010' ? 'exactly the reviewed 0010 version' : 'wholly absent (0010 not applied)'}`, async () => {
     expect(concurrencyGuardsVersion(await readMigrationState())).toBe(want?.[5]);
+  });
+
+  it(`verified identity and ownership integrity are ${want?.[6] === '0011' ? 'exactly the reviewed 0011 version (hrdb_app cannot sign anyone in)' : 'wholly absent (0011 not applied)'}`, async () => {
+    expect(verifiedIdentityVersion(await readMigrationState())).toBe(want?.[6]);
+  });
+
+  it(`HR pitch writes are ${want?.[7] === '0012' ? 'Admin-only (the reviewed 0012 policies)' : 'allowed to EDs and admins in the database (0012 not applied)'}`, async () => {
+    expect(pitchWriteVersion(await readMigrationState())).toBe(want?.[7]);
+  });
+
+  it(`deactivation requires handover (Q-15) is ${want?.[8] === '0013' ? 'exactly the reviewed 0013 version' : 'wholly absent (0013 not applied)'}`, async () => {
+    expect(deactivationRuleVersion(await readMigrationState())).toBe(want?.[8]);
   });
 });

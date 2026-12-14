@@ -6,8 +6,10 @@ import type { TxClient } from '../../db/transaction.js';
 import { NotFoundError } from '../../lib/httpErrors.js';
 
 /**
- * The HR pitch: everyone reads it; EDs and admins write and delete sections. updated_by and
- * updated_at are stamped by the database, never taken from the request.
+ * The HR pitch: everyone reads it; only admins write and delete sections (Phase 2 decision,
+ * 2026-12-13; EDs read only). updated_by and updated_at are stamped by the database, never taken
+ * from the request. From migration 0012 the database refuses EDs too (Admin-only write policies);
+ * before it the 0004 policies admit EDs and this backend rule is what refuses them.
  */
 
 const TITLE = z.string().trim().min(1).max(200);

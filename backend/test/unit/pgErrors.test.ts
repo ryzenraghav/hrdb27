@@ -97,6 +97,13 @@ describe('translateDbError', () => {
     '%s (migration 0011) is 409 %s', (code, errCode) => {
       expect(translateDbError(dbError(code, 'x'))).toMatchObject({ statusCode: 409, code: errCode });
     });
+
+  it('HRD10 (migration 0013, Q-15) is 409 owner_has_contacts and points to the handover', () => {
+    const e = translateDbError(dbError('HRD10', 'HRDB ownership rule: a user who owns contacts (1 active, 0 deleted) cannot be deactivated'));
+    expect(e).toMatchObject({ statusCode: 409, code: 'owner_has_contacts' });
+    expect(e!.message).toMatch(/Handover/);
+    expect(e!.message).not.toMatch(/HRDB ownership rule/);
+  });
 });
 
 describe('error handler responses for database errors', () => {

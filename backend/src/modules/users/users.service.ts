@@ -193,6 +193,47 @@ export async function createUser(tx: TxClient, actor: Actor, input: UserCreateIn
   return toUser(rows[0]!);
 }
 
+// --- Q-15: deactivating a contact owner ------------------------------------------------------------
+
+/** Migration 0013's admin-only counter (deleted contacts are hidden from hrdb_app by RLS). */
+export const OWNED_COUNTS_PROBE_SQL =
+  "SELECT pg_catalog.to_regprocedure('public.contacts_owned_counts(uuid)') IS NOT NULL AS available";
+
+export interface OwnedContactCounts {
+  active: number;
+  /** null before migration 0013: deleted contacts cannot be counted, only the database refuses then. */
+  deleted: number | null;
+}
+
+/**
+ * How many contacts a user owns. From migration 0013 the database counts soft-deleted ones too
+ * (`contacts_owned_counts`, admins only); before it only the contacts an admin can see are counted.
+ * Call it as an admin, after locking the user's row, so the answer cannot change before COMMIT.
+ */
+export async function ownedContactCounts(tx: TxClient, userId: string): Promise<OwnedContactCounts> {
+  const probe = await tx.query<{ available: boolean }>(OWNED_COUNTS_PROBE_SQL, []);
+  if (probe.rows[0]?.available === true) {
+    const { rows } = await tx.query<{ active: string; deleted: string }>(
+      'SELECT o.active_count::text AS active, o.deleted_count::text AS deleted FROM public.contacts_owned_counts($1) o',
+      [userId],
+    );
+    return { active: Number(rows[0]?.active ?? 0), deleted: Number(rows[0]?.deleted ?? 0) };
+  }
+  const { rows } = await tx.query<{ n: string }>('SELECT count(*)::text AS n FROM public.contacts c WHERE c.owner_id = $1', [userId]);
+  return { active: Number(rows[0]?.n ?? 0), deleted: null };
+}
+
+export const OWNER_HAS_CONTACTS_MESSAGE =
+  'This person still owns contacts and cannot be deactivated (Q-15). Use Handover with "deactivate": it moves all of their contacts, deleted ones included, and deactivates them in one step.';
+
+export function ownerHasContacts(counts?: OwnedContactCounts): ConflictError {
+  if (counts === undefined) return new ConflictError('owner_has_contacts', OWNER_HAS_CONTACTS_MESSAGE);
+  const parts = [`${counts.active} contact${counts.active === 1 ? '' : 's'}`];
+  if (counts.deleted) parts.push(`${counts.deleted} deleted contact${counts.deleted === 1 ? '' : 's'}`);
+  return new ConflictError('owner_has_contacts',
+    `This person owns ${parts.join(' and ')} and cannot be deactivated (Q-15). Use Handover with "deactivate": it moves all of their contacts, deleted ones included, and deactivates them in one step.`);
+}
+
 export async function updateUser(tx: TxClient, actor: Actor, id: string, patch: UserPatchInput): Promise<User> {
   assertCan(actor, 'user.manage');
   const userId = requireRecordId(id, 'User');
@@ -235,6 +276,14 @@ export async function updateUser(tx: TxClient, actor: Actor, id: string, patch: 
   } else {
     if (patch.teamId === undefined && role !== 'member') teamId = null;
     assertTeamRule(role, teamId);
+  }
+  // Q-15 (2026-12-14): nobody who owns a contact, deleted ones included, is deactivated; their
+  // contacts are handed over first (a handover with deactivateFrom does both in one transaction and
+  // reaches this point owning nothing). The row is locked above, so no contact can be given to them
+  // meanwhile (0010's owner guard waits for the lock). Migration 0013 enforces the same rule (HRD10).
+  if (before.is_active && !isActive) {
+    const owned = await ownedContactCounts(tx, userId);
+    if (owned.active + (owned.deleted ?? 0) > 0) throw ownerHasContacts(owned);
   }
 
   const { rows } = await tx.query<UserRow>(

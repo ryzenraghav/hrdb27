@@ -6,7 +6,7 @@ import { assertCan, assertContactOwner } from '../../authz/policy.js';
 import type { TxClient } from '../../db/transaction.js';
 import { ConflictError, NotFoundError, UnprocessableError } from '../../lib/httpErrors.js';
 import { recordAuditEvent } from '../audit/audit.service.js';
-import { updateUser } from '../users/users.service.js';
+import { ownedContactCounts, updateUser } from '../users/users.service.js';
 import { CONTACT_STATUSES, type ContactStatus } from './contacts.schemas.js';
 
 /**
@@ -18,7 +18,9 @@ import { CONTACT_STATUSES, type ContactStatus } from './contacts.schemas.js';
  *    deactivating the person in the same transaction. Stage 6 (needs migration 0010): the commit
  *    locks the person's user row first, moves their soft-deleted contacts too, and refuses the
  *    whole handover if any contact is still theirs afterwards, so a successful handover never
- *    leaves a contact with a deactivated owner.
+ *    leaves a contact with a deactivated owner. Q-15 (migration 0013): a person who owns ONLY
+ *    soft-deleted contacts can be handed over too (`deletedCount`), so nobody is left both
+ *    impossible to deactivate (409 owner_has_contacts) and impossible to hand over.
  *
  * Two steps. The preview (read-only) validates everything and returns the affected contacts and a
  * token: a hash of exactly which contacts, at which versions, from whom and to whom. The commit
@@ -68,6 +70,7 @@ export const TransferPreviewResponse = z.object({
   to: Person,
   from: Person.nullable().describe('Handover only.'),
   count: z.number().int().min(0),
+  deletedCount: z.number().int().min(0).describe('Handover only: soft-deleted contacts that also move (counted from migration 0013; 0 before it and for a selected transfer).'),
   crossTeam: z.boolean().describe('Some contact moves to another team.'),
   reasonRequired: z.boolean(),
   contacts: z.array(z.object({
@@ -85,7 +88,8 @@ export type TransferPreview = z.output<typeof TransferPreviewResponse>;
 
 export const TransferCommitResponse = z.object({
   transferId: z.guid(),
-  count: z.number().int().min(1),
+  count: z.number().int().min(0).describe('Contacts moved that are not deleted (0 when a handover moves only deleted ones).'),
+  deletedCount: z.number().int().min(0).describe('Soft-deleted contacts moved by a handover.'),
   toOwnerId: z.guid(),
   fromDeactivated: z.boolean(),
 });
@@ -96,9 +100,9 @@ interface Row {
 }
 interface PersonFacts { id: string; name: string; teamId: string | null; teamName: string | null }
 
-function tokenOf(kind: string, from: string | null, to: string, rows: readonly Row[]): string {
+function tokenOf(kind: string, from: string | null, to: string, rows: readonly Row[], deleted: number): string {
   const h = createHash('sha256');
-  h.update(JSON.stringify({ kind, from, to, contacts: rows.map((r) => `${r.id}:${r.version}:${r.owner_id}`) }));
+  h.update(JSON.stringify({ kind, from, to, deleted, contacts: rows.map((r) => `${r.id}:${r.version}:${r.owner_id}`) }));
   return h.digest('hex');
 }
 
@@ -128,6 +132,7 @@ async function resolve(tx: TxClient, actor: Actor, input: TransferPreviewInput, 
   const forUpdate = lock ? 'FOR UPDATE OF c' : '';
   let rows: Row[];
   let from: PersonFacts | null = null;
+  let deletedCount = 0;
   if (input.kind === 'selected') {
     const ids = input.contactIds.map((i) => i.toLowerCase());
     ({ rows } = await tx.query<Row>(
@@ -156,13 +161,16 @@ async function resolve(tx: TxClient, actor: Actor, input: TransferPreviewInput, 
       `SELECT ${columns} FROM public.contacts c ${joins} WHERE c.owner_id = $1 ORDER BY c.id ${forUpdate}`,
       [fromId],
     ));
-    if (rows.length === 0) throw new UnprocessableError('nothing_to_transfer', 'This person owns no contacts');
+    // Q-15: their soft-deleted contacts move too; from migration 0013 they can be counted (before it,
+    // 0010's contacts_handover_deleted still moves them at commit, uncounted).
+    deletedCount = (await ownedContactCounts(tx, fromId)).deleted ?? 0;
+    if (rows.length === 0 && deletedCount === 0) throw new UnprocessableError('nothing_to_transfer', 'This person owns no contacts');
     if (rows.length > MAX_TRANSFER_CONTACTS) {
       throw new UnprocessableError('too_many_contacts', `A handover moves at most ${MAX_TRANSFER_CONTACTS} contacts at a time`);
     }
   }
   const crossTeam = rows.some((r) => r.owner_team_id !== to.teamId);
-  return { to, from, rows, crossTeam, reasonRequired: input.kind === 'handover' || crossTeam };
+  return { to, from, rows, deletedCount, crossTeam, reasonRequired: input.kind === 'handover' || crossTeam };
 }
 
 export async function previewTransfer(tx: TxClient, actor: Actor, input: TransferPreviewInput): Promise<TransferPreview> {
@@ -172,21 +180,22 @@ export async function previewTransfer(tx: TxClient, actor: Actor, input: Transfe
     to: r.to,
     from: r.from,
     count: r.rows.length,
+    deletedCount: r.deletedCount,
     crossTeam: r.crossTeam,
     reasonRequired: r.reasonRequired,
     contacts: r.rows.map((c) => ({
       id: c.id, hrName: c.hr_name, company: c.company, status: c.status,
       owner: { id: c.owner_id, name: c.owner_name ?? c.owner_email ?? '' }, teamName: c.team_name, version: c.version,
     })),
-    token: tokenOf(input.kind, r.from?.id ?? null, r.to.id, r.rows),
+    token: tokenOf(input.kind, r.from?.id ?? null, r.to.id, r.rows, r.deletedCount),
   };
 }
 
 export async function commitTransfer(
   tx: TxClient, actor: Actor, input: TransferCommitInput,
-): Promise<{ transferId: string; count: number; toOwnerId: string; fromDeactivated: boolean }> {
+): Promise<{ transferId: string; count: number; deletedCount: number; toOwnerId: string; fromDeactivated: boolean }> {
   const r = await resolve(tx, actor, input, true);
-  if (tokenOf(input.kind, r.from?.id ?? null, r.to.id, r.rows) !== input.token) {
+  if (tokenOf(input.kind, r.from?.id ?? null, r.to.id, r.rows, r.deletedCount) !== input.token) {
     throw new ConflictError('transfer_stale',
       'Some of these contacts changed since the preview (edited, moved, added or removed). Nothing was transferred; preview again.');
   }
@@ -209,8 +218,9 @@ export async function commitTransfer(
     const d = await tx.query<{ moved: number }>('SELECT public.contacts_handover_deleted($1, $2) AS moved', [r.from.id, r.to.id]);
     deletedMoved = d.rows[0]?.moved ?? 0;
     // Nothing may be left behind (e.g. a contact restored while this ran): refuse the whole handover.
-    const left = await tx.query<{ n: string }>('SELECT count(*)::text AS n FROM public.contacts c WHERE c.owner_id = $1', [r.from.id]);
-    if (left.rows[0]?.n !== '0') {
+    // From 0013 deleted ones are counted too.
+    const left = await ownedContactCounts(tx, r.from.id);
+    if (left.active + (left.deleted ?? 0) !== 0) {
       throw new ConflictError('transfer_stale',
         'Some of these contacts changed since the preview (edited, moved, added or removed). Nothing was transferred; preview again.');
     }
@@ -251,5 +261,5 @@ export async function commitTransfer(
       contact_ids: ids,
     },
   );
-  return { transferId, count: ids.length, toOwnerId: r.to.id, fromDeactivated };
+  return { transferId, count: ids.length, deletedCount: deletedMoved, toOwnerId: r.to.id, fromDeactivated };
 }

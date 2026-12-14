@@ -49,7 +49,7 @@ describe('capabilities by role', () => {
     ['upload.read', true, true, true],
     ['upload.create', false, true, true],
     ['pitch.read', true, true, true],
-    ['pitch.write', false, true, true],
+    ['pitch.write', false, false, true], // Phase 2 decision: admins only (EDs read)
     ['user.read', true, true, true],
     ['user.manage', false, false, true],
     ['team.read', true, true, true],

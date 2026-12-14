@@ -7,7 +7,7 @@
  * Real chain: Google sign-in (test key) -> session cookie + CSRF -> routes -> request.withActor ->
  * services -> RLS policies, column grants and HRDB triggers as hrdb_app.
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { FastifyPluginAsync } from 'fastify';
@@ -69,7 +69,8 @@ const rawRoutes: FastifyPluginAsync = async (app) => {
   app.post<{ Body: { contactId: string } }>('/e2e-authz/raw-hard-delete', { preHandler: app.requireAuth }, (req) =>
     req.withActor(async (tx) => { await tx.query('DELETE FROM public.contacts WHERE id = $1', [req.body.contactId]); return { sqlstate: 'none' }; })
       .catch((e: { code?: string }) => ({ sqlstate: e.code === 'forbidden' ? '42501' : String(e.code) })));
-  /** Q-18: deactivates a user directly, skipping the service's admin rules, to show 0007 refuses at COMMIT. */
+  /** Q-18: deactivates a user directly, skipping the service's admin rules, to show 0007 refuses at COMMIT.
+   *  Q-15: also skips the owner check, to show 0013's trigger refuses (HRD10 -> 409 owner_has_contacts). */
   app.post<{ Body: { userId: string } }>('/e2e-authz/raw-deactivate', { preHandler: app.requireAuth }, (req) =>
     req.withActor(async (tx) => {
       await tx.query('UPDATE public.users SET is_active = false WHERE id = $1', [req.body.userId]);
@@ -568,22 +569,25 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
 
   // ---------------------------------------------------------------------------------------------
   describe('HR pitch', () => {
-    it('everyone reads; EDs and admins write; members cannot', async () => {
-      const created = await call(ID.edA, 'POST', '/api/hr-pitch', { sectionTitle: 'Intro', body: 'Hello', displayOrder: 1 });
+    it('everyone reads; only admins write (Phase 2 decision); members and EDs are refused and nothing changes', async () => {
+      const created = await call(ID.admin, 'POST', '/api/hr-pitch', { sectionTitle: 'Intro', body: 'Hello', displayOrder: 1 });
       expect(created.statusCode).toBe(201);
       const pid = created.json().id as string;
-      expect((await q<{ updated_by: string }>('SELECT updated_by FROM public.hr_pitch WHERE id = $1', [pid]))[0]!.updated_by).toBe(ID.edA);
-      expect(((await call(ID.mA1, 'GET', '/api/hr-pitch')).json().items as unknown[]).length).toBe(1);
-      expect((await call(ID.mA1, 'POST', '/api/hr-pitch', { sectionTitle: 'X', body: 'Y' })).statusCode).toBe(403);
-      expect((await call(ID.mA1, 'PATCH', `/api/hr-pitch/${pid}`, { body: 'Y' })).statusCode).toBe(403);
-      expect((await call(ID.mA1, 'DELETE', `/api/hr-pitch/${pid}`)).statusCode).toBe(403);
-      expect((await call(ID.edA, 'POST', '/api/hr-pitch', { sectionTitle: ' INTRO ', body: 'dup' })).json().error.code).toBe('pitch_section_exists');
-      expect((await call(ID.edA, 'POST', '/api/hr-pitch', { sectionTitle: 'Z', body: 'Y', updatedBy: ID.admin })).statusCode).toBe(400);
+      expect((await q<{ updated_by: string }>('SELECT updated_by FROM public.hr_pitch WHERE id = $1', [pid]))[0]!.updated_by).toBe(ID.admin);
+      for (const who of [ID.mA1, ID.edA]) expect(((await call(who, 'GET', '/api/hr-pitch')).json().items as unknown[]).length).toBe(1);
+      for (const who of [ID.mA1, ID.edA, ID.edB]) {
+        expect((await call(who, 'POST', '/api/hr-pitch', { sectionTitle: 'X', body: 'Y' })).statusCode, who).toBe(403);
+        expect((await call(who, 'PATCH', `/api/hr-pitch/${pid}`, { body: 'Y' })).statusCode, who).toBe(403);
+        expect((await call(who, 'DELETE', `/api/hr-pitch/${pid}`)).statusCode, who).toBe(403);
+      }
+      expect(await q('SELECT section_title, body FROM public.hr_pitch')).toEqual([{ section_title: 'Intro', body: 'Hello' }]);
+      expect((await call(ID.admin, 'POST', '/api/hr-pitch', { sectionTitle: ' INTRO ', body: 'dup' })).json().error.code).toBe('pitch_section_exists');
+      expect((await call(ID.admin, 'POST', '/api/hr-pitch', { sectionTitle: 'Z', body: 'Y', updatedBy: ID.admin })).statusCode).toBe(400);
       const edited = await call(ID.admin, 'PATCH', `/api/hr-pitch/${pid}`, { body: 'Hello again' });
       expect(edited.json().body).toBe('Hello again');
       expect((await q<{ updated_by: string }>('SELECT updated_by FROM public.hr_pitch WHERE id = $1', [pid]))[0]!.updated_by).toBe(ID.admin);
-      expect((await call(ID.edB, 'DELETE', `/api/hr-pitch/${pid}`)).statusCode).toBe(204);
-      expect((await call(ID.edB, 'DELETE', `/api/hr-pitch/${pid}`)).statusCode).toBe(404);
+      expect((await call(ID.admin, 'DELETE', `/api/hr-pitch/${pid}`)).statusCode).toBe(204);
+      expect((await call(ID.admin, 'DELETE', `/api/hr-pitch/${pid}`)).statusCode).toBe(404);
     });
   });
 
@@ -1145,7 +1149,7 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
     const made: string[] = [];
 
     beforeAll(async () => {
-      for (const [who, sectionTitle, displayOrder] of [[ID.edA, 'B5 Closing', 2], [ID.admin, 'B5 Opening', 1], [ID.edB, 'B5 Agenda', 1]] as const) {
+      for (const [who, sectionTitle, displayOrder] of [[ID.admin, 'B5 Closing', 2], [ID.admin, 'B5 Opening', 1], [ID.admin, 'B5 Agenda', 1]] as const) {
         const res = await call(who, 'POST', '/api/hr-pitch', { sectionTitle, body: `${sectionTitle} text`, displayOrder });
         expect(res.statusCode, res.body).toBe(201);
         made.push(res.json().id);
@@ -1163,16 +1167,22 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
       expect(titles.filter((t) => t.startsWith('B5 '))).toEqual(['B5 Agenda', 'B5 Opening', 'B5 Closing']);
     });
 
-    it('members cannot write; EDs of any team and the admin can', async () => {
+    it('members and EDs of any team cannot write (Phase 2 decision: admins only); the admin can', async () => {
       const [closing] = made as [string];
       expect((await call(ID.mA1, 'POST', '/api/hr-pitch', { sectionTitle: 'M', body: 'm' })).statusCode).toBe(403);
       expect((await call(ID.mB1, 'PATCH', `/api/hr-pitch/${closing}`, { body: 'm' })).statusCode).toBe(403);
       expect((await call(ID.mA1, 'DELETE', `/api/hr-pitch/${closing}`)).statusCode).toBe(403);
-      const byEdB = await call(ID.edB, 'PATCH', `/api/hr-pitch/${closing}`, { body: 'Edited by B', displayOrder: 3 });
-      expect(byEdB.statusCode).toBe(200);
-      expect(byEdB.json()).toMatchObject({ id: closing, body: 'Edited by B', displayOrder: 3, sectionTitle: 'B5 Closing' });
-      expect((await q<{ updated_by: string }>('SELECT updated_by::text AS updated_by FROM public.hr_pitch WHERE id = $1', [closing]))[0]!.updated_by).toBe(ID.edB);
-      expect((await call(ID.mA1, 'GET', '/api/hr-pitch')).json().items.find((p: { id: string }) => p.id === closing).body).toBe('Edited by B');
+      for (const ed of [ID.edA, ID.edB]) {
+        expect((await call(ed, 'POST', '/api/hr-pitch', { sectionTitle: 'B5 By ED', body: 'e' })).statusCode, ed).toBe(403);
+        expect((await call(ed, 'PATCH', `/api/hr-pitch/${closing}`, { body: 'Edited by ED' })).statusCode, ed).toBe(403);
+        expect((await call(ed, 'DELETE', `/api/hr-pitch/${closing}`)).statusCode, ed).toBe(403);
+      }
+      expect((await q<{ body: string }>('SELECT body FROM public.hr_pitch WHERE id = $1', [closing]))[0]!.body).toBe('B5 Closing text');
+      const byAdmin = await call(ID.admin, 'PATCH', `/api/hr-pitch/${closing}`, { body: 'Edited by admin', displayOrder: 3 });
+      expect(byAdmin.statusCode).toBe(200);
+      expect(byAdmin.json()).toMatchObject({ id: closing, body: 'Edited by admin', displayOrder: 3, sectionTitle: 'B5 Closing' });
+      expect((await q<{ updated_by: string }>('SELECT updated_by::text AS updated_by FROM public.hr_pitch WHERE id = $1', [closing]))[0]!.updated_by).toBe(ID.admin);
+      expect((await call(ID.mA1, 'GET', '/api/hr-pitch')).json().items.find((p: { id: string }) => p.id === closing).body).toBe('Edited by admin');
     });
 
     it('responses carry exactly the documented fields: no updated_by or other internals', async () => {
@@ -1181,7 +1191,7 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
       for (const p of list.json().items) expect(Object.keys(p).sort()).toEqual(PITCH_KEYS);
       const created = await call(ID.admin, 'POST', '/api/hr-pitch', { sectionTitle: 'B5 Keys', body: 'k' });
       expect(Object.keys(created.json()).sort()).toEqual(PITCH_KEYS);
-      const patched = await call(ID.edA, 'PATCH', `/api/hr-pitch/${created.json().id}`, { body: 'k2' });
+      const patched = await call(ID.admin, 'PATCH', `/api/hr-pitch/${created.json().id}`, { body: 'k2' });
       expect(Object.keys(patched.json()).sort()).toEqual(PITCH_KEYS);
       bodies.push(list.body, created.body, patched.body);
       for (const body of bodies) {
@@ -1203,21 +1213,21 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
       ['updatedAt', { sectionTitle: 'T', body: 'x', updatedAt: '2020-01-01T00:00:00Z' }],
       ['an id', { sectionTitle: 'T', body: 'x', id: id('777') }],
     ])('a create with %s is a 400', async (_l, payload) => {
-      const res = await call(ID.edA, 'POST', '/api/hr-pitch', payload);
+      const res = await call(ID.admin, 'POST', '/api/hr-pitch', payload);
       expect(res.statusCode).toBe(400);
       expect(res.json().error.code).toBe('validation_failed');
     });
 
     it('edits need at least one known field; bad and unknown ids are 400 or 404', async () => {
       const [closing] = made as [string];
-      expect((await call(ID.edA, 'PATCH', `/api/hr-pitch/${closing}`, {})).statusCode).toBe(400);
-      expect((await call(ID.edA, 'PATCH', `/api/hr-pitch/${closing}`, { updatedBy: ID.admin })).statusCode).toBe(400);
-      expect((await call(ID.edA, 'PATCH', `/api/hr-pitch/${closing}`, { sectionTitle: 'b5 opening' })).json().error.code).toBe('pitch_section_exists');
+      expect((await call(ID.admin, 'PATCH', `/api/hr-pitch/${closing}`, {})).statusCode).toBe(400);
+      expect((await call(ID.admin, 'PATCH', `/api/hr-pitch/${closing}`, { updatedBy: ID.admin })).statusCode).toBe(400);
+      expect((await call(ID.admin, 'PATCH', `/api/hr-pitch/${closing}`, { sectionTitle: 'b5 opening' })).json().error.code).toBe('pitch_section_exists');
       for (const bad of ['not-a-uuid', id('878787')]) {
-        expect((await call(ID.edA, 'PATCH', `/api/hr-pitch/${bad}`, { body: 'x' })).statusCode, bad).toBe(404);
-        expect((await call(ID.edA, 'DELETE', `/api/hr-pitch/${bad}`)).statusCode, bad).toBe(404);
+        expect((await call(ID.admin, 'PATCH', `/api/hr-pitch/${bad}`, { body: 'x' })).statusCode, bad).toBe(404);
+        expect((await call(ID.admin, 'DELETE', `/api/hr-pitch/${bad}`)).statusCode, bad).toBe(404);
       }
-      expect((await call(ID.edA, 'DELETE', `/api/hr-pitch/${'a'.repeat(65)}`)).statusCode).toBe(400);
+      expect((await call(ID.admin, 'DELETE', `/api/hr-pitch/${'a'.repeat(65)}`)).statusCode).toBe(400);
     });
 
     afterAll(async () => {
@@ -1514,7 +1524,18 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
       await add(D.y1, 'Accepted invite', '2027-01-08', '2026-11-01T00:00:00Z');
       await add(D.y1, 'Called declined', '2027-02-28', '2026-11-01T00:00:00Z');
       await add(D.y1, 'Email sent', '2027-03-08', '2026-11-01T00:00:00Z');
-      await q('UPDATE public.users SET is_active = false WHERE id = $1', [D.dOff]);
+      // An inactive member who still owns a contact. From 0013 (Q-15) that state cannot be made by any
+      // ordinary write; only a superuser bypassing triggers can (documented). The dashboard must still
+      // count such contacts correctly, so the fixture makes the state that way when 0013 is applied.
+      const has0013 = (await q<{ v: boolean }>(`SELECT to_regprocedure('public.users_deactivate_owns_no_contacts()') IS NOT NULL AS v`))[0]!.v;
+      if (has0013) {
+        await q('BEGIN');
+        await q('SET LOCAL session_replication_role = replica');
+        await q('UPDATE public.users SET is_active = false WHERE id = $1', [D.dOff]);
+        await q('COMMIT');
+      } else {
+        await q('UPDATE public.users SET is_active = false WHERE id = $1', [D.dOff]);
+      }
 
       for (const [uid, email] of [[D.d1, 'd-dash-d1@svce.ac.in'], [D.edD, 'd-dash-ed@svce.ac.in'], [D.edE, 'd-echo-ed@svce.ac.in'],
         [D.e1, 'd-echo-e1@svce.ac.in'], [D.eEmpty, 'd-echo-empty@svce.ac.in'], [D.lone, 'd-lone-ed@svce.ac.in']] as const) {
@@ -1696,7 +1717,17 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
       expect((await call(s, 'POST', '/auth/logout')).statusCode).toBeLessThan(300);
       expect((await call(s, 'GET', '/api/dashboard')).statusCode).toBe(401);
       const t = await signIn(D.d2, 'd-dash-d2@svce.ac.in');
-      expect((await call(ID.admin, 'PATCH', `/api/users/${D.d2}`, { isActive: false })).statusCode).toBe(200);
+      // Q-15: d2 owns contacts, so a plain deactivation is refused (nothing changes, still signed in);
+      // the handover with deactivate moves them and deactivates d2 in one step.
+      const off = await call(ID.admin, 'PATCH', `/api/users/${D.d2}`, { isActive: false });
+      expect([off.statusCode, off.json().error?.code]).toEqual([409, 'owner_has_contacts']);
+      expect((await call(t, 'GET', '/api/dashboard')).statusCode).toBe(200);
+      const pv = await call(ID.admin, 'POST', '/api/contacts/transfers/preview', { kind: 'handover', fromOwnerId: D.d2, toOwnerId: D.d1 });
+      expect(pv.statusCode, pv.body).toBe(200);
+      const done = await call(ID.admin, 'POST', '/api/contacts/transfers',
+        { kind: 'handover', fromOwnerId: D.d2, toOwnerId: D.d1, token: pv.json().token, reason: 'Left FORESE', deactivateFrom: true });
+      expect(done.statusCode, done.body).toBe(200);
+      expect(done.json()).toMatchObject({ fromDeactivated: true });
       expect((await call(t, 'GET', '/api/dashboard')).statusCode).toBe(401);
     });
   });
@@ -2472,15 +2503,335 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
         }
       });
 
-      it('current behaviour, NOT a guarantee (Q-15 is not enforced for a plain deactivation; Stage 6 remaining risk): PATCH isActive=false still leaves contacts with the person', async () => {
+      it('Q-15: PATCH isActive=false is refused (409 owner_has_contacts) while the person owns a contact; nothing changes; a handover with deactivate does both', async () => {
         const h7 = id('71');
         await create(ID.admin, h7);
-        expect((await call(ID.admin, 'PATCH', `/api/users/${h7}`, { isActive: false })).statusCode).toBe(200);
-        expect(await ownedAll(h7)).toBe(1);
-        // They can still be handed over afterwards.
+        const s = await signIn(h7, 'd-h7@svce.ac.in');
+        const off = await call(ID.admin, 'PATCH', `/api/users/${h7}`, { isActive: false });
+        expect([off.statusCode, off.json().error?.code]).toEqual([409, 'owner_has_contacts']);
+        expect(off.json().error.message).toMatch(/owns 1 contact and cannot be deactivated/);
+        expect([await isActive(h7), await ownedAll(h7)]).toEqual([true, 1]);
+        expect((await call(s, 'GET', '/api/contacts')).statusCode).toBe(200); // still signed in (0006 did not fire)
         const p = await preview(h7, S6.h2);
-        expect((await commit(h7, S6.h2, p.json().token, false)).statusCode).toBe(200);
-        expect(await ownedAll(h7)).toBe(0);
+        const done = await commit(h7, S6.h2, p.json().token, true);
+        expect(done.statusCode, done.body).toBe(200);
+        expect(done.json()).toMatchObject({ count: 1, deletedCount: 0, fromDeactivated: true });
+        expect([await isActive(h7), await ownedAll(h7)]).toEqual([false, 0]);
+      });
+    });
+
+    describe('Q-15: deactivation requires handover (0013, approved 2026-12-14)', () => {
+      let at0013 = false;
+      let k = 0;
+      let p = 5_900_000_000;
+      const phone = () => String(p++);
+      /** A fresh active member without a team (the Q-15 fixtures stay out of the 14-member team limit). */
+      const member = async () => {
+        const u = id(String(9000 + ++k));
+        await q(`INSERT INTO public.users (id, name, email, role, team_id, is_active) VALUES ($1, $2, $3, 'member', NULL, true)`,
+          [u, `D:q15 ${k}`, `d-q15-${k}@svce.ac.in`]);
+        return u;
+      };
+      const add = async (owner: string) => (await call(ID.admin, 'POST', '/api/contacts', newContact({ phone: phone(), ownerId: owner }))).json() as { id: string };
+      const deactivate = (u: string) => call(ID.admin, 'PATCH', `/api/users/${u}`, { isActive: false });
+      const handPreview = (from: string, to: string) => call(ID.admin, 'POST', '/api/contacts/transfers/preview', { kind: 'handover', fromOwnerId: from, toOwnerId: to });
+      const handCommit = (from: string, to: string, token: string, deactivateFrom: boolean) =>
+        call(ID.admin, 'POST', '/api/contacts/transfers', { kind: 'handover', fromOwnerId: from, toOwnerId: to, token, reason: 'Q-15 test', deactivateFrom });
+      /** The invariant: nobody inactive owns a contact (deleted ones included). */
+      const inactiveOwners = async () => Number((await q<{ n: string }>(
+        `SELECT count(*) AS n FROM public.users u JOIN public.contacts c ON c.owner_id = u.id WHERE NOT u.is_active AND u.id::text LIKE 'dddddddd-0000-4000-8000-0000000090%'`))[0]!.n);
+      type Res = Awaited<ReturnType<typeof call>>;
+      /** Runs `first`, then `second`, both waiting on a held lock on `target`'s row, then releases it. */
+      const race = async (target: string, first: () => PromiseLike<Res>, second: () => PromiseLike<Res>) => {
+        const release = await holdUserRow(target);
+        let a: Promise<Res> | undefined;
+        let b: Promise<Res> | undefined;
+        let waited: unknown = null;
+        try {
+          a = Promise.resolve(first());
+          await lockWaiters(1);
+          b = Promise.resolve(second());
+          waited = await lockWaiters(2).catch((e: Error) => e.message);
+        } finally {
+          await release();
+        }
+        const [ra, rb] = await Promise.all([a!, b!]);
+        expect(waited, `${ra.statusCode} ${ra.body} / ${rb.statusCode} ${rb.body}`).toBe(2);
+        return [ra, rb] as const;
+      };
+      const code = (r: Res) => [r.statusCode, r.json().error?.code ?? null] as const;
+
+      beforeAll(async () => {
+        at0013 = (await q<{ v: boolean }>(`SELECT to_regprocedure('public.contacts_owned_counts(uuid)') IS NOT NULL AS v`))[0]!.v;
+      });
+
+      it('E1: a user who owns nothing is deactivated (and signed out)', async () => {
+        const u = await member();
+        expect((await deactivate(u)).statusCode).toBe(200);
+        expect(await isActive(u)).toBe(false);
+      });
+
+      it('E2: active contacts: 409 with the count, nothing changes', async () => {
+        const u = await member();
+        await add(u); await add(u);
+        const r = await deactivate(u);
+        expect(code(r)).toEqual([409, 'owner_has_contacts']);
+        expect(r.json().error.message).toMatch(/owns 2 contacts and cannot be deactivated .*Handover with "deactivate"/);
+        expect([await isActive(u), await ownedAll(u)]).toEqual([true, 2]);
+        expect(await q(`SELECT 1 FROM public.audit_log WHERE action = 'user.updated' AND entity_id = $1`, [u])).toHaveLength(0);
+      });
+
+      it('E3: only deleted contacts: 409 (0013 counts them); the handover moves them and deactivates (the gap is fixed)', async (ctx) => {
+        if (!at0013) ctx.skip();
+        const u = await member();
+        const to = await member();
+        const c = await add(u);
+        await softDelete(c.id);
+        const r = await deactivate(u);
+        expect(code(r)).toEqual([409, 'owner_has_contacts']);
+        expect(r.json().error.message).toMatch(/owns 0 contacts and 1 deleted contact/);
+        const pv = await handPreview(u, to);
+        expect(pv.statusCode, pv.body).toBe(200);
+        expect(pv.json()).toMatchObject({ count: 0, deletedCount: 1, contacts: [] });
+        const done = await handCommit(u, to, pv.json().token, true);
+        expect(done.statusCode, done.body).toBe(200);
+        expect(done.json()).toMatchObject({ count: 0, deletedCount: 1, fromDeactivated: true });
+        expect([await isActive(u), await ownedAll(u), await row(c.id)]).toEqual([false, 0, { o: to, deleted: true, status: 'Not contacted' }]);
+        const ev = await q<{ details: Record<string, unknown> }>(`SELECT details FROM public.audit_log WHERE action = 'contacts.handed_over' AND entity_id = $1`, [done.json().transferId]);
+        expect(ev[0]!.details).toMatchObject({ count: 0, deleted_contacts_moved: 1, from_owner_deactivated: true, contact_ids: [] });
+        // Nothing left to hand over now.
+        expect(code(await handPreview(u, to))).toEqual([422, 'nothing_to_transfer']);
+      });
+
+      it('E3 before 0013: a deleted-only owner cannot be counted by the backend (documented gap; 0013 closes it)', async (ctx) => {
+        if (at0013) ctx.skip();
+        const u = await member();
+        const to = await member();
+        const c = await add(u);
+        await softDelete(c.id);
+        expect(code(await handPreview(u, to))).toEqual([422, 'nothing_to_transfer']);
+      });
+
+      it('E4: active and deleted contacts: 409 names both; the handover moves both', async (ctx) => {
+        if (!at0013) ctx.skip();
+        const u = await member();
+        const to = await member();
+        await add(u);
+        const d = await add(u);
+        await softDelete(d.id);
+        const r = await deactivate(u);
+        expect(code(r)).toEqual([409, 'owner_has_contacts']);
+        expect(r.json().error.message).toMatch(/owns 1 contact and 1 deleted contact/);
+        const pv = await handPreview(u, to);
+        expect(pv.json()).toMatchObject({ count: 1, deletedCount: 1 });
+        const done = await handCommit(u, to, pv.json().token, true);
+        expect(done.json()).toMatchObject({ count: 1, deletedCount: 1, fromDeactivated: true });
+        expect([await isActive(u), await ownedAll(u), await ownedAll(to)]).toEqual([false, 0, 2]);
+      });
+
+      it('E5/E6: a handover without deactivate, then PATCH: deactivated; a stale token after a deletion is refused', async () => {
+        const u = await member();
+        const to = await member();
+        const a = await add(u);
+        await add(u);
+        const pv = await handPreview(u, to);
+        await softDelete(a.id); // changes what the preview saw
+        expect(code(await handCommit(u, to, pv.json().token, true))).toEqual([409, 'transfer_stale']);
+        expect([await isActive(u), await ownedAll(u)]).toEqual([true, 2]);
+        const pv2 = await handPreview(u, to);
+        expect(pv2.json()).toMatchObject({ count: 1, deletedCount: at0013 ? 1 : 0 });
+        expect((await handCommit(u, to, pv2.json().token, false)).statusCode).toBe(200);
+        expect((await deactivate(u)).statusCode).toBe(200);
+        expect([await isActive(u), await ownedAll(u)]).toEqual([false, 0]);
+      });
+
+      it('E7: a selected transfer moves the visible contacts away; a deleted one still blocks (0013) until a handover', async (ctx) => {
+        if (!at0013) ctx.skip();
+        const u = await member();
+        const to = await member();
+        const a = await add(u);
+        const d = await add(u);
+        await softDelete(d.id);
+        const sp = await call(ID.admin, 'POST', '/api/contacts/transfers/preview', { kind: 'selected', contactIds: [a.id], toOwnerId: to });
+        expect(sp.statusCode, sp.body).toBe(200);
+        expect(sp.json()).toMatchObject({ count: 1, deletedCount: 0 });
+        expect((await call(ID.admin, 'POST', '/api/contacts/transfers', { kind: 'selected', contactIds: [a.id], toOwnerId: to, token: sp.json().token })).statusCode).toBe(200);
+        expect(code(await deactivate(u))).toEqual([409, 'owner_has_contacts']);
+        const pv = await handPreview(u, to);
+        expect((await handCommit(u, to, pv.json().token, true)).json()).toMatchObject({ count: 0, deletedCount: 1, fromDeactivated: true });
+      });
+
+      it('E8/E9: an inactive user: PATCH isActive=false and other changes are not refused; reactivation is unaffected', async () => {
+        const u = await member();
+        expect((await deactivate(u)).statusCode).toBe(200);
+        expect((await deactivate(u)).statusCode).toBe(200);
+        expect((await call(ID.admin, 'PATCH', `/api/users/${u}`, { name: 'D:q15 renamed' })).statusCode).toBe(200);
+        expect((await call(ID.admin, 'PATCH', `/api/users/${u}`, { isActive: true })).statusCode).toBe(200);
+        expect(await isActive(u)).toBe(true);
+      });
+
+      it('E10/E11: a team ED with contacts is ed_locked first; an admin is admin_replacement_required first', async () => {
+        await create(ID.admin, S6.edE);
+        expect(await errCode(deactivate(S6.edE))).toEqual([409, 'ed_locked']);
+        expect(await isActive(S6.edE)).toBe(true);
+        const otherAdmin = (await q<{ id: string }>(`SELECT id::text AS id FROM public.users WHERE role = 'admin' AND is_active AND id <> $1 LIMIT 1`, [ID.admin]))[0]!.id;
+        expect(await errCode(deactivate(otherAdmin))).toEqual([409, 'admin_replacement_required']);
+      });
+
+      it('E13: over 2,000 contacts: 409 with the count, and the handover limit (2,000) still applies', async () => {
+        const u = await member();
+        await q('BEGIN');
+        await q(`SET LOCAL hrdb.system_actor = 'e2e-q15'`);
+        await q(`INSERT INTO public.contacts (owner_id, hr_name, company, phone)
+                   SELECT $1, 'D:q15 bulk ' || g, 'D:q15 co', ($2::bigint + g)::text FROM generate_series(1, 2001) g`, [u, 5_910_000_000]);
+        await q('COMMIT');
+        const r = await deactivate(u);
+        expect(code(r)).toEqual([409, 'owner_has_contacts']);
+        expect(r.json().error.message).toMatch(/owns 2001 contacts/);
+        const to = await member();
+        expect(code(await handPreview(u, to))).toEqual([422, 'too_many_contacts']);
+        expect([await isActive(u), await ownedAll(u)]).toEqual([true, 2001]);
+      });
+
+      it('E19: a direct UPDATE as hrdb_app, skipping the backend, is refused by the database (HRD10 -> 409)', async (ctx) => {
+        if (!at0013) ctx.skip();
+        const u = await member();
+        await add(u);
+        const r = await call(ID.admin, 'POST', '/e2e-authz/raw-deactivate', { userId: u });
+        expect(code(r)).toEqual([409, 'owner_has_contacts']);
+        expect(await isActive(u)).toBe(true);
+      });
+
+      describe('concurrency (each order is forced with a held row lock on the person)', () => {
+        it('E14: deactivate vs a new contact for them: exactly one wins, in either order', async () => {
+          for (const order of ['deactivate-first', 'create-first'] as const) {
+            const u = await member();
+            const go = () => deactivate(u);
+            const mk = () => call(ID.admin, 'POST', '/api/contacts', newContact({ phone: phone(), ownerId: u }));
+            const [x, y] = order === 'deactivate-first' ? await race(u, go, mk) : await race(u, mk, go);
+            const [off, made] = order === 'deactivate-first' ? [x, y] : [y, x];
+            if (order === 'deactivate-first') {
+              expect(off.statusCode).toBe(200);
+              expect([409, 422], made.body).toContain(made.statusCode);
+              expect(await ownedAll(u)).toBe(0);
+            } else expect([code(off), made.statusCode]).toEqual([[409, 'owner_has_contacts'], 201]);
+            expect(await inactiveOwners()).toBe(0);
+          }
+        });
+
+        it('E14: deactivate vs an import for them', async () => {
+          for (const order of ['deactivate-first', 'import-first'] as const) {
+            const u = await member();
+            const csv = `hr_name,phone,company\nD:q15 imp a,${phone()},D:co\nD:q15 imp b,${phone()},D:co\n`;
+            const pv = await call(ID.admin, 'POST', '/api/contacts/import/preview', { csv, fileName: 'q15.csv', forMemberId: u });
+            expect(pv.statusCode, pv.body).toBe(200);
+            const go = () => deactivate(u);
+            const imp = () => call(ID.admin, 'POST', '/api/contacts/import', { csv, fileName: 'q15.csv', forMemberId: u, token: pv.json().token, importKey: randomUUID() });
+            const [x, y] = order === 'deactivate-first' ? await race(u, go, imp) : await race(u, imp, go);
+            const [off, im] = order === 'deactivate-first' ? [x, y] : [y, x];
+            if (order === 'deactivate-first') {
+              expect(off.statusCode).toBe(200);
+              expect([409, 422], im.body).toContain(im.statusCode);
+              expect(await ownedAll(u)).toBe(0);
+            } else {
+              expect([code(off), im.statusCode]).toEqual([[409, 'owner_has_contacts'], 200]);
+              expect(await ownedAll(u)).toBe(2);
+            }
+            expect(await inactiveOwners()).toBe(0);
+          }
+        });
+
+        it('E14: deactivate vs a transfer to them', async () => {
+          for (const order of ['deactivate-first', 'transfer-first'] as const) {
+            const u = await member();
+            const from = await member();
+            const c = await add(from);
+            const sp = await call(ID.admin, 'POST', '/api/contacts/transfers/preview', { kind: 'selected', contactIds: [c.id], toOwnerId: u });
+            const go = () => deactivate(u);
+            const tr = () => call(ID.admin, 'POST', '/api/contacts/transfers', { kind: 'selected', contactIds: [c.id], toOwnerId: u, token: sp.json().token });
+            const [x, y] = order === 'deactivate-first' ? await race(u, go, tr) : await race(u, tr, go);
+            const [off, t] = order === 'deactivate-first' ? [x, y] : [y, x];
+            if (order === 'deactivate-first') {
+              expect(off.statusCode).toBe(200);
+              expect([409, 422], t.body).toContain(t.statusCode);
+              expect((await row(c.id)).o).toBe(from);
+            } else {
+              expect([code(off), t.statusCode]).toEqual([[409, 'owner_has_contacts'], 200]);
+              expect((await row(c.id)).o).toBe(u);
+            }
+            expect(await inactiveOwners()).toBe(0);
+          }
+        });
+
+        it('E14: deactivate vs restoring a deleted contact to them (restore to a new owner needs 0011)', async (ctx) => {
+          const canRestoreTo = (await q<{ v: boolean }>(`SELECT to_regprocedure('public.contact_restore(uuid, uuid)') IS NOT NULL AS v`))[0]!.v;
+          if (!canRestoreTo) ctx.skip();
+          for (const order of ['deactivate-first', 'restore-first'] as const) {
+            const u = await member();
+            const from = await member();
+            const c = await add(from);
+            await softDelete(c.id);
+            const go = () => deactivate(u);
+            const rs = () => call(ID.admin, 'POST', `/api/contacts/${c.id}/restore`, { ownerId: u });
+            const [x, y] = order === 'deactivate-first' ? await race(u, go, rs) : await race(u, rs, go);
+            const [off, r] = order === 'deactivate-first' ? [x, y] : [y, x];
+            if (order === 'deactivate-first') {
+              expect(off.statusCode).toBe(200);
+              expect([409, 422], r.body).toContain(r.statusCode);
+              expect(await row(c.id)).toMatchObject({ o: from, deleted: true });
+            } else {
+              expect([code(off), r.statusCode]).toEqual([[409, 'owner_has_contacts'], 200]);
+              expect(await row(c.id)).toMatchObject({ o: u, deleted: false });
+            }
+            expect(await inactiveOwners()).toBe(0);
+          }
+        });
+
+        it('E15: deactivate vs a handover away from them: either both succeed (handover first) or the deactivation is refused', async () => {
+          for (const order of ['deactivate-first', 'handover-first'] as const) {
+            const u = await member();
+            const to = await member();
+            await add(u);
+            const pv = await handPreview(u, to);
+            const go = () => deactivate(u);
+            const ho = () => handCommit(u, to, pv.json().token, false);
+            const [x, y] = order === 'deactivate-first' ? await race(u, go, ho) : await race(u, ho, go);
+            const [off, h] = order === 'deactivate-first' ? [x, y] : [y, x];
+            expect(h.statusCode, h.body).toBe(200);
+            if (order === 'deactivate-first') expect(code(off)).toEqual([409, 'owner_has_contacts']);
+            else expect(off.statusCode).toBe(200);
+            expect(await ownedAll(u)).toBe(0);
+            expect(await inactiveOwners()).toBe(0);
+          }
+        });
+
+        it('E16: deactivate vs a soft delete of their contact: refused either way (0013 counts deleted contacts)', async (ctx) => {
+          if (!at0013) ctx.skip();
+          const u = await member();
+          const c = await add(u);
+          const version = await versionOf(c.id);
+          const [off, del] = await Promise.all([
+            Promise.resolve(deactivate(u)),
+            Promise.resolve(call(ID.admin, 'POST', `/api/contacts/${c.id}/delete`, { version, reason: 'Q-15 race deletion' })),
+          ]);
+          expect(code(off)).toEqual([409, 'owner_has_contacts']);
+          expect(del.statusCode, del.body).toBe(200);
+          expect([await isActive(u), await ownedAll(u)]).toEqual([true, 1]);
+        });
+
+        it('E17: deactivate vs reassigning their contact away: never leaves them inactive with a contact', async () => {
+          const u = await member();
+          const to = await member();
+          const c = await add(u);
+          const [off, re] = await Promise.all([
+            Promise.resolve(deactivate(u)),
+            Promise.resolve(call(ID.admin, 'POST', `/api/contacts/${c.id}/reassign`, { ownerId: to })),
+          ]);
+          expect(re.statusCode, re.body).toBe(200);
+          expect([[200, null], [409, 'owner_has_contacts']]).toContainEqual(code(off));
+          expect((await row(c.id)).o).toBe(to);
+          expect(await inactiveOwners()).toBe(0);
+        });
       });
     });
 
@@ -2770,8 +3121,17 @@ describe.skipIf(APP_URL === undefined || ADMIN_URL === undefined)('B4 authorizat
       it('a contact whose owner was deactivated is not restored to them; an admin names a new owner, in one recorded step', async () => {
         const c = (await call(S7.m2, 'POST', '/api/contacts', newContact())).json() as { id: string };
         expect((await call(ID.admin, 'POST', `/api/contacts/${c.id}/delete`, { version: await versionOf(c.id), reason: 'Stage 7 test deletion' })).statusCode).toBe(200);
+        // Q-15: m2 still owns contacts (an earlier one, and this deleted one), so the backend refuses a plain
+        // deactivation at every level (from 0013 the database does too). An inactive owner can then exist only
+        // from before 0013 (its pre-check refuses that on apply) or by a superuser bypassing triggers
+        // (documented): that is how the state is made here, as postgres, to show 0011's restore guard holds.
         const off = await call(ID.admin, 'PATCH', `/api/users/${S7.m2}`, { isActive: false });
-        expect(off.statusCode, off.body).toBe(200);
+        expect([off.statusCode, off.json().error?.code]).toEqual([409, 'owner_has_contacts']);
+        const at0013 = (await q<{ v: boolean }>(`SELECT to_regprocedure('public.contacts_owned_counts(uuid)') IS NOT NULL AS v`))[0]!.v;
+        await q('BEGIN');
+        if (at0013) await q(`SET LOCAL session_replication_role = replica`);
+        await q('UPDATE public.users SET is_active = false WHERE id = $1', [S7.m2]);
+        await q('COMMIT');
         expect(await errCode(call(ID.admin, 'POST', `/api/contacts/${c.id}/restore`, {}))).toEqual([409, 'restore_owner_inactive']);
         expect(await errCode(call(ID.admin, 'POST', `/api/contacts/${c.id}/restore`, { ownerId: ID.admin }))).toEqual([422, 'invalid_owner']);
         expect(await errCode(call(S7.ed, 'POST', `/api/contacts/${c.id}/restore`, { ownerId: S7.m1 }))).toEqual([403, 'forbidden']);

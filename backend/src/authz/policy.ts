@@ -39,7 +39,8 @@ const ALLOWED: Readonly<Record<Role, ReadonlySet<Action>>> = {
   ]),
   ed: new Set<Action>([
     'contact.read', 'contact.create', 'contact.update', 'contact.reassign', 'contact.history.read',
-    'upload.read', 'upload.create', 'pitch.read', 'pitch.write', 'user.read', 'team.read',
+    // Phase 2 decision (2026-12-13): EDs read the HR pitch but do not write it; admins only.
+    'upload.read', 'upload.create', 'pitch.read', 'user.read', 'team.read',
     'contact.delete', 'contact.transfer', 'contact.export', 'contact.import',
   ]),
   admin: new Set<Action>([

@@ -20,7 +20,7 @@ export const API_TAGS = [
   { name: 'contacts', description: 'HR contacts. Member: own; ED: their team; admin: all.' },
   { name: 'users', description: 'Users. Member: self; ED: their team; admin: all. Only admins write.' },
   { name: 'teams', description: 'Teams. Member and ED: their own team; admin: all. Only admins write.' },
-  { name: 'pitch', description: 'HR pitch sections. Everyone reads; EDs and admins write.' },
+  { name: 'pitch', description: 'HR pitch sections. Everyone reads; only admins write.' },
   { name: 'uploads', description: 'Upload records. Create and read only; CSV imports are under contacts.' },
   { name: 'dashboard', description: 'Role-scoped contact statistics.' },
   { name: 'audit', description: 'The administrative audit log. Admins only; append-only.' },
@@ -95,7 +95,7 @@ export const ROUTE_ERRORS: Readonly<Record<string, Readonly<Record<number, strin
   },
   'PATCH /api/users/:id': {
     403: '`forbidden` (admins only), `cannot_demote_self`',
-    409: '`email_taken`, `email_change_linked_account` (C9), `ed_locked`, `ed_team_inconsistent` (C4), `team_full`, `admin_replacement_required` (Q-18: an admin cannot be demoted, deactivated, promoted or reactivated on their own), `admin_invariant` (the database refused: exactly two active admins)',
+    409: '`email_taken`, `email_change_linked_account` (C9), `ed_locked`, `ed_team_inconsistent` (C4), `team_full`, `admin_replacement_required` (Q-18: an admin cannot be demoted, deactivated, promoted or reactivated on their own), `owner_has_contacts` (Q-15: a user who owns contacts, deleted ones included, is deactivated only by a handover with `deactivateFrom`), `admin_invariant` (the database refused: exactly two active admins)',
     422: 'a database value rule',
   },
   'POST /api/admin-replacements': {
@@ -114,9 +114,9 @@ export const ROUTE_ERRORS: Readonly<Record<string, Readonly<Record<number, strin
     409: '`team_name_taken`, `ed_already_assigned`, `ed_team_inconsistent` (C4)',
     422: '`invalid_team_ed`',
   },
-  'POST /api/hr-pitch': { 403: '`forbidden` (EDs and admins only)', 409: '`pitch_section_exists`' },
-  'PATCH /api/hr-pitch/:id': { 403: '`forbidden` (EDs and admins only)', 409: '`pitch_section_exists`' },
-  'DELETE /api/hr-pitch/:id': { 403: '`forbidden` (EDs and admins only)' },
+  'POST /api/hr-pitch': { 403: '`forbidden` (admins only)', 409: '`pitch_section_exists`' },
+  'PATCH /api/hr-pitch/:id': { 403: '`forbidden` (admins only)', 409: '`pitch_section_exists`' },
+  'DELETE /api/hr-pitch/:id': { 403: '`forbidden` (admins only)' },
   'GET /api/contacts/deleted': { 403: '`forbidden` (admins only)' },
   'POST /api/contacts/:id/delete': {
     403: '`forbidden` (members cannot delete)',
@@ -130,12 +130,12 @@ export const ROUTE_ERRORS: Readonly<Record<string, Readonly<Record<number, strin
   'POST /api/contacts/transfers/preview': {
     403: '`forbidden` (members cannot transfer; a handover is admin only)',
     404: '`contacts_not_found` (a selected contact is missing, deleted or outside your team), `not_found` (the previous owner)',
-    422: '`invalid_owner` (C3), `already_owner`, `same_owner`, `nothing_to_transfer`, `too_many_contacts`',
+    422: '`invalid_owner` (C3), `already_owner`, `same_owner`, `nothing_to_transfer` (the person owns no contacts, deleted ones included), `too_many_contacts`',
   },
   'POST /api/contacts/transfers': {
     403: '`forbidden`, `cannot_demote_self`, or a refusal from deactivating the previous owner',
     404: '`contacts_not_found`, `not_found`',
-    409: '`transfer_stale` (something changed since the preview; nothing moved), `ed_locked`, `admin_replacement_required` (deactivating a team ED or an admin)',
+    409: '`transfer_stale` (something changed since the preview; nothing moved), `ed_locked`, `admin_replacement_required` (deactivating a team ED or an admin), `owner_has_contacts` (only if a contact was given to the person meanwhile)',
     422: '`invalid_owner`, `already_owner`, `same_owner`, `nothing_to_transfer`, `too_many_contacts`, `reason_required` (Q-13)',
   },
   'POST /api/contacts/export': {
@@ -145,7 +145,7 @@ export const ROUTE_ERRORS: Readonly<Record<string, Readonly<Record<number, strin
   },
   'POST /api/contacts/import/preview': {
     403: '`forbidden`, `recipient_not_allowed` (a member imports only for themselves)',
-    422: '`recipient_required`, `invalid_recipient`, `malformed_csv`, `too_many_rows` (5,000), `too_many_columns`, `field_too_long`, `empty_file`, `no_rows`, `duplicate_column`, `missing_columns`',
+    422: '`recipient_required`, `invalid_recipient`, `malformed_csv`, `too_many_rows` (5,000), `too_many_columns`, `field_too_long`, `empty_file`, `no_rows`, `duplicate_column`, `missing_columns`, `invalid_encoding` (the text is not UTF-8 or was damaged by a conversion, QA-01)',
     429: '`rate_limited` (Q-27)',
   },
   'POST /api/contacts/import': {

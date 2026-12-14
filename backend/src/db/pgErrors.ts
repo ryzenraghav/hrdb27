@@ -45,6 +45,9 @@ const HRDB_STATES: Readonly<Record<string, () => HttpError>> = {
   HRD08: () => new ConflictError('owner_not_eligible', 'Contacts can be owned only by a member or an ED; nothing was changed'),
   HRD09: () => new ConflictError('restore_owner_inactive',
     'The contact\'s owner is no longer an active member or ED; choose a new owner to restore it to'),
+  // Migration 0013 (Q-15): the backend checks first (with counts); this is the database's guarantee.
+  HRD10: () => new ConflictError('owner_has_contacts',
+    'This person still owns contacts and cannot be deactivated (Q-15). Use Handover with "deactivate": it moves all of their contacts, deleted ones included, and deactivates them in one step.'),
 };
 
 /** CHECK constraints with their own 422 code; any other CHECK is the generic invalid_value. */

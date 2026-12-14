@@ -17,6 +17,38 @@ import { ConflictError, NotFoundError, UnprocessableError } from '../../lib/http
 
 const NAME = z.string().trim().min(1).max(100);
 
+/**
+ * QA-02 (Phase 2): team names are unique ignoring capitalisation, surrounding whitespace and runs of
+ * inner whitespace, so "QA Team X", " qa team x " and "QA  Team X" are the same team. The name is
+ * stored as typed (trimmed), so the display keeps its capitals.
+ *
+ * Without a schema change (teams_name_key is an exact-match UNIQUE) the check runs in the request's
+ * transaction under a transaction-level advisory lock that every team create and rename takes
+ * first, so two concurrent requests cannot both pass it: the second waits until the first commits
+ * or rolls back, and its check (READ COMMITTED: a new snapshot per statement) then sees the first
+ * team. The same key is computed by SQL on both sides, so PostgreSQL's case rules apply to both.
+ */
+const TEAM_NAME_LOCK_SQL = "SELECT pg_advisory_xact_lock(hashtext('hrdb:team_name'))";
+const TEAM_NAME_KEY_SQL = (expr: string) => `lower(btrim(regexp_replace(${expr}, '\\s+', ' ', 'g')))`;
+
+/** The comparison key, for display and tests; the database computes the same key in SQL. */
+export function teamNameKey(name: string): string {
+  return name.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+async function assertTeamNameFree(tx: TxClient, name: string, exceptTeam: string | null): Promise<void> {
+  await tx.query(TEAM_NAME_LOCK_SQL, []);
+  const { rows } = await tx.query<{ taken: boolean }>(
+    `SELECT EXISTS (
+       SELECT 1 FROM public.teams t
+        WHERE ${TEAM_NAME_KEY_SQL('t.name')} = ${TEAM_NAME_KEY_SQL('$1::text')}
+          AND ($2::uuid IS NULL OR t.id <> $2::uuid)
+     ) AS taken`,
+    [name, exceptTeam],
+  );
+  if (rows[0]?.taken !== false) throw new ConflictError('team_name_taken', 'A team with this name already exists');
+}
+
 export const TeamCreateBody = z.strictObject({ name: NAME, edId: z.uuid() });
 export const TeamPatchBody = z
   .strictObject({ name: NAME.optional(), edId: z.uuid().optional() })
@@ -112,6 +144,7 @@ async function lockFreeEd(tx: TxClient, edId: string, exceptTeam: string | null)
 export async function createTeam(tx: TxClient, actor: Actor, input: TeamCreateInput): Promise<Team> {
   assertCan(actor, 'team.manage');
   const edId = input.edId.toLowerCase();
+  await assertTeamNameFree(tx, input.name, null);
   await lockFreeEd(tx, edId, null);
   const { rows } = await tx.query<{ id: string }>(
     'INSERT INTO public.teams (name, ed_id) VALUES ($1, $2) RETURNING id::text AS id',
@@ -131,6 +164,7 @@ export async function updateTeam(tx: TxClient, actor: Actor, id: string, patch: 
   if (team === undefined) throw new NotFoundError('not_found', 'Team not found');
 
   if (patch.name !== undefined) {
+    await assertTeamNameFree(tx, patch.name, teamId);
     await tx.query('UPDATE public.teams SET name = $2 WHERE id = $1', [teamId, patch.name]);
   }
   const newEd = patch.edId?.toLowerCase();

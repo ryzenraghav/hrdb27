@@ -20,9 +20,12 @@ import {
 } from '../../src/db/transaction.js';
 import { integrationConfig } from '../helpers/config.js';
 import { newUserId, silentLog } from '../helpers/ids.js';
+import { expectedHelperIdentity, hasVerifiedIdentity } from '../helpers/migration.js';
 
 let config: AppConfig;
 let probe: pg.Client;
+/** Migration 0011 applied: a hand-set app.user_id is no identity (see test/helpers/migration.ts). */
+let verified = false;
 const pools: DbPool[] = [];
 
 function poolOf(max: number): DbPool {
@@ -82,6 +85,7 @@ beforeAll(async () => {
     application_name: 'hrdb-backend-test-probe',
   });
   await probe.connect();
+  verified = await hasVerifiedIdentity(probe);
 });
 
 afterEach(async () => {
@@ -93,12 +97,14 @@ afterAll(async () => {
 });
 
 describe('identity inside the transaction', () => {
-  it('is the authenticated user, both as the raw setting and through current_app_user_id()', async () => {
+  it('is the authenticated user as the raw setting; through current_app_user_id() only before 0011 (from 0011 a hand-set identity is none)', async () => {
     const pool = poolOf(1);
     const user = newUserId();
     const seen = await withUserTransaction(pool, user, (tx) => identityIn(tx));
     expect(seen.setting).toBe(user);
-    expect(seen.helper).toBe(user);
+    // Before 0011 the setting is the identity. From 0011 it is not: without hrdb_auth.begin_request
+    // the database gives this transaction NO identity, so RLS denies and audited writes fail closed.
+    expect(seen.helper).toBe(expectedHelperIdentity(verified, user));
   });
 
   it('every query in the callback runs on the same connection, inside the same transaction', async () => {
@@ -211,7 +217,7 @@ describe('pooled connections never carry an identity to the next user', () => {
       expect((await identityOutside(pool)).setting).toBe('');
       const seen = await withUserTransaction(pool, user, (tx) => identityIn(tx));
       expect(seen.setting).toBe(user);
-      expect(seen.helper).toBe(user);
+      expect(seen.helper).toBe(expectedHelperIdentity(verified, user));
       pids.add(seen.pid);
     }
     expect(pids.size).toBe(1); // the same physical connection was reused for all three
@@ -265,7 +271,8 @@ describe('pooled connections never carry an identity to the next user', () => {
     for (const r of results) {
       expect(r.first.setting).toBe(r.user);
       expect(r.second.setting).toBe(r.user);
-      expect(r.second.helper).toBe(r.user);
+      expect(r.second.helper).toBe(expectedHelperIdentity(verified, r.user));
+      expect(r.first.helper).toBe(expectedHelperIdentity(verified, r.user));
       expect(r.second.pid).toBe(r.first.pid);
     }
     const byPid = new Map<number, Set<string>>();
