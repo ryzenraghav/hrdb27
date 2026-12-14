@@ -2,6 +2,15 @@
 
 Date: 2026-12-13. Branch `hrdb/pre-review-baseline` (HEAD `2234c9f`). Nothing committed, pushed, deployed or applied to live.
 
+> **Update 2026-12-14 (Q-15).** The product decision this report waited for has been made: Q-15 option (a), as
+> recommended in section 11, was **approved for implementation** on 2026-12-14 and **implemented** (backend 409
+> `owner_has_contacts`, deleted-only handover, frontend handover shortcut) together with migration **0013**
+> (`trg_users_deactivate_owns_no_contacts`, HRD10), pinned in `db/CHECKSUMS.sha256` and verified on disposable
+> clusters only. **Implementation approval is not application approval:** 0013 (like 0007–0012) is **not applied**
+> to live or to any kept database; applying it is Stage 8 gate G1 and needs its own approval. The "BLOCKED BY
+> PRODUCT DECISION" entries below are kept as the 2026-12-13 record. See `db/plans/20261214_m1_q15_proposal.md`
+> (section 4) and `database-design/OPEN_QUESTIONS.md` (Q-15).
+
 ---
 
 ## 1. Executive verdict
@@ -51,7 +60,7 @@ F-05, F-06, F-09 and F-13 are also corrected, along with the Stage 6 leftovers (
 | F-13 NUL character gives 500 | LOW | **Corrected** (422 `invalid_value`; import row error `invalid_character`) |
 | F-14 audit coverage gaps | LOW | **Reviewed** (section 10): denied sign-ins added; single reassignment is in `status_history` by design |
 | F-15 outdated docs, unused papaparse | LOW | **Docs corrected**; papaparse removal recommended, not done (dependency change needs approval) |
-| Stage 6: Q-15 plain deactivation | — | **BLOCKED BY PRODUCT DECISION** |
+| Stage 6: Q-15 plain deactivation | — | **BLOCKED BY PRODUCT DECISION** (2026-12-13). *Update 2026-12-14: decided (option a) and implemented with migration 0013; not applied.* |
 | Stage 6: restore to an inactive owner | — | **Corrected** (HRD09 + restore with a new owner) |
 | Stage 6: Q-51 replacement admin owning contacts | — | **Corrected** (backend 409 + HRD07 trigger) |
 | Stage 6: lock waits return 500 | — | **Corrected** (`lock_timeout`, 503 `database_busy`, `Retry-After`) |
@@ -419,7 +428,7 @@ Tests were changed only to cover Stage 7 behaviour or to add reviewed 0011 pins 
 
 1. 0007–0011 are not applied to live, not approved for live, and not pinned or committed.
 2. `hrdb_login` does not exist on live; the backend has no `LOGIN_DATABASE_URL` configured.
-3. Q-15 is undecided.
+3. Q-15 is undecided. *(Update 2026-12-14: decided and implemented; migration 0013 awaits application approval with G1.)*
 4. The residual two-credential risk is accepted only implicitly; it needs an explicit decision.
 5. The integration suite has not been adapted to 0011.
 6. There has been no test with real Google sign-in, no production deployment configuration review, and no load test at 0011.

@@ -39,7 +39,7 @@ Business rules the spec doesn't settle, plus every place where this design depar
 | Q-13 | Reason required for moves | Required for handover and cross-team | P2 | Baseline |
 | Q-14 | Status kept on reassignment | Keep status and follow-up | P2 | Baseline |
 | Q-14b | Bulk move with a stale contact | Reject whole operation | P2 | Baseline |
-| Q-15 | Deactivating an owner of contacts | Deactivate + handover in one step | P3 | Baseline |
+| Q-15 | Deactivating an owner of contacts | **Refuse (409 `owner_has_contacts`) until handed over; Handover with "deactivate" does both in one step** (deleted contacts count; database-enforced by 0013) | P3 | **Approved** 2026-12-14 (option a) |
 | Q-16 | Member moves team | Contacts follow the owner | P3 | Baseline |
 | Q-17 | 14-member cap | Hard limit, members only | P0 | Baseline |
 | Q-18 | Number of Admins | **Exactly two active Admins, always** (permanent invariant) | P0 | **Approved** 2026-12-05 · **revised and approved** 2026-12-12 |
@@ -84,8 +84,9 @@ Business rules the spec doesn't settle, plus every place where this design depar
 | Q-57 | Backup operating parameters (retention, storage, encryption, alerts, restore tests) | See Q-57 | Ops | **Approved** 2026-12-05 |
 | Q-58 | User-seeding details (team list, all-or-nothing, later runs) | See Q-58 | P0 | **Approved** 2026-12-05 |
 | Q-59 | Relinking sign-ins after a restore into a new project | Maintenance-only unlink | P0 | **Approved** 2026-12-05 |
+| Q-60 | Who writes the HR Pitch | **Admins only** (create, edit, delete); EDs and Members read. Enforced by the backend and, from migration 0012, by the database | P2 | **Approved** 2026-12-14 |
 
-(Q-45 is unused; the approval question stays Q-12. Q-57 to Q-59 come from the Q-33 and Q-41 decisions.)
+(Q-45 is unused; the approval question stays Q-12. Q-57 to Q-59 come from the Q-33 and Q-41 decisions. Q-60 comes from Phase 2 QA finding O-4.)
 
 ---
 
@@ -306,10 +307,23 @@ Restore: (a) **Admin only** → controlled; (b) ED too → faster, more risk.
 
 ## E. Users and teams
 
-**Q-15 · Deactivating a user who owns contacts** — *P3*
-- (a) Block until handed over → safe; two steps.
-- (b) **Deactivate + handover in one action** → safe and quick.
+**Q-15 · Deactivating a user who owns contacts** — *P3* — **Approved 2026-12-14: option (a).**
+- (a) **Block until handed over** → safe; two steps. *Chosen.*
+- (b) Deactivate + handover in one action → safe and quick.
 - (c) Allow; contacts stay with the inactive user → no one works them until noticed.
+
+*Decision (2026-12-14):* a plain deactivation of anyone who owns contacts (active **or** soft-deleted)
+is refused with 409 `owner_has_contacts`. The Admin's **Handover** with "deactivate" moves every
+contact, deleted ones included, and deactivates the person in one recorded step (so the one-action
+path of (b) remains, as the only way). Enforced in the database by migration 0013
+(`trg_users_deactivate_owns_no_contacts`, SQLSTATE HRD10, for every role including ordinary updates
+made as `postgres`) and checked first by the backend. A superuser can still bypass triggers
+(`session_replication_role = replica` or disabling the trigger); that is documented, not prevented.
+The 2,000-contact handover limit stays: a larger owner is reduced by selected transfers first.
+Implementation approved and done 2026-12-14 (backend, frontend, migration 0013 pinned in `db/CHECKSUMS.sha256`).
+**Migration 0013 is not yet applied** to any kept database: applying it is part of Stage 8 gate G1 and needs
+its own approval; until then the backend's check (visible contacts only) is the guard.
+See `db/plans/20261214_m1_q15_proposal.md`.
 Can an ED hand over within the team? It's just a bulk reassign the ED already has; "Handover" as a one-click function stays Admin-only (spec).
 
 **Q-16 · Member moved to another team** — *P3*
@@ -419,6 +433,21 @@ Their own contacts stay with them unless a handover is chosen.
 **Q-35 · Logging exports and denied sign-ins** — Exports: (a) **log scope and row count**; (b) don't. Denied sign-ins: (a) **log the attempted email** → spot wrong accounts, stores outsiders' emails; (b) count only.
 
 **Q-36 · HR Pitch history** — (a) **Audit log only** → recoverable by the developers; (b) version history screen → more UI.
+
+**Q-60 · Who writes the HR Pitch** — *P2* — **Approved 2026-12-14: Admins only.**
+- (a) **Admins only; EDs and Members read** → one owner of the pitch's wording, matching the brief. *Chosen.*
+- (b) EDs and Admins write (what migration 0004 and the backend allowed until Phase 2) → EDs can tailor it; the wording can drift between teams.
+
+*Decision (2026-12-14, Phase 2 QA finding O-4, "decision 1"):* only Admins create, edit and delete pitch
+sections; everyone signed in reads them.
+- **Application approval (implemented):** the backend refuses EDs (`policy.ts`: `pitch.write` is Admin-only,
+  403 `forbidden`), and the frontend shows no editing controls to EDs.
+- **Database approval (M-1, implemented and pinned):** migration 0012 (`20261214_0012_hr_pitch_admin_writes.sql`)
+  makes the three `hr_pitch` write policies Admin-only, so a direct `hrdb_app` connection with an ED's verified
+  session is refused too. Reads are unchanged.
+- **Not yet applied** to any kept database. Applying 0012 is part of Stage 8 gate G1 and needs its own approval;
+  until then a database at 0011 still admits ED writes at the database level, and the backend is what refuses them.
+See `db/plans/20261214_m1_q15_proposal.md` and `db/plans/20261213_phase2_qa_report.md` (O-4, H.4, H.9).
 
 **Q-42 · "Recent activity"** — (a) **Last 10 events on contacts you own (Member) / your team's (ED)**; (b) only your own actions → misses ED edits to your contacts.
 

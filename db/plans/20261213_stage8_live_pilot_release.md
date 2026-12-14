@@ -2,6 +2,27 @@
 
 **Date:** 2026-12-13. Branch `hrdb/pre-review-baseline`, HEAD `2234c9f`, plus the uncommitted work listed in section 10.
 
+> **Update 2026-12-14 (M-1 and Q-15).** Two decisions were **approved for implementation** on 2026-12-14 and are
+> **implemented**, verified on disposable clusters only:
+> - **M-1** (decision Q-60, HR pitch writes Admin-only): migration **0012** `20261214_0012_hr_pitch_admin_writes.sql`.
+> - **Q-15** option (a) (deactivating a contact owner is refused; handover with "deactivate" is the way): backend and
+>   frontend changes, and migration **0013** `20261214_0013_deactivation_requires_handover.sql`.
+>
+> Both migrations and their rollbacks are **pinned** in `db/CHECKSUMS.sha256`. **Implementation approval is not
+> application approval:** neither is applied to live, to `hrdb_local_test` (5491, which stays at 0011) or to any kept
+> database. What changes in this plan:
+> - **G1** now applies **0007 → 0013** (seven files, in order); `deploy/sql/verify_release.sql` requires 0013 (32 checks),
+>   so a database stopped at 0011 fails verification by design. `deploy/README.md` step 6 and
+>   `deploy/rehearsal/linux_rehearsal.sh` (part D) are updated to match. Applying 0012 and 0013 is part of the G1 approval.
+> - **G6** still covers only 0007–0011 (0012 and 0013 are already pinned). G6 has not been approved.
+> - **G7 (Q-15)** is decided and implemented; what remains is applying 0013 under G1. The pilot rule "Admins always
+>   use handover" is now enforced by the application (and by the database once 0013 is applied).
+> - The release rehearsal (`tests/db/stage8/run_release_rehearsal.sh`) covers 0012/0013 (48/48 on Windows); it must
+>   still be repeated on the Linux server before G1 (R4).
+>
+> Sections below are kept as the 2026-12-13 record unless marked "Update 2026-12-14". See
+> `db/plans/20261214_m1_q15_proposal.md` (section 4) and `db/plans/20261214_pre_release_review.md`.
+
 ## Verdict: **NOT READY**
 
 Nothing is deployed, and live `hrdb27` is unchanged at migration 0006 with no users. The release has been **prepared and rehearsed**; every remaining step is behind an approval gate (section 9), and some steps need decisions or resources that only the owner can provide:
@@ -10,7 +31,7 @@ Nothing is deployed, and live `hrdb27` is unchanged at migration 0006 with no us
 - a domain;
 - the production Google OAuth client;
 - an off-host backup location;
-- a decision on Q-15.
+- a decision on Q-15. *(Update 2026-12-14: decided and implemented; migration 0013 awaits G1.)*
 
 No step that needed approval was taken.
 
@@ -51,7 +72,7 @@ No step that needed approval was taken.
 | C14 | Code pushed or delivered to the server | **OPEN, gate G4** (nothing committed yet) |
 | C15 | Public deployment | **OPEN, gate G5** |
 | C16 | Pilot tests 1–12 with synthetic data | **NOT RUN**: needs the deployed site (`docs/pilot/PILOT_TEST_PLAN.md`) |
-| C17 | Q-15 (deactivating an owner of contacts) | **BLOCKED BY PRODUCT DECISION (G7)** |
+| C17 | Q-15 (deactivating an owner of contacts) | **BLOCKED BY PRODUCT DECISION (G7)**. *Update 2026-12-14: decided (option a) and implemented; migration 0013 pinned, not applied (G1).* |
 | C18 | ED guide, template instructions, feedback procedure | **DONE**: `docs/pilot/ED_PILOT_GUIDE.md` |
 
 **Blockers to the pilot**, in order:
@@ -271,12 +292,12 @@ None of these changes a business rule, RLS, authorization or validation.
 
 | Field | Detail |
 |---|---|
-| Operation | As `postgres` on the target: create the `hrdb27` database and `hrdb_app` (server only), and restore the verified backup (server only). Run `deploy/sql/provision_hrdb_login.sql`, then `\password hrdb_login` interactively. Then 0007 → 0008 → 0009 → 0010 → 0011, each `psql -X --single-transaction -v ON_ERROR_STOP=1 -f`. |
+| Operation | As `postgres` on the target: create the `hrdb27` database and `hrdb_app` (server only), and restore the verified backup (server only). Run `deploy/sql/provision_hrdb_login.sql`, then `\password hrdb_login` interactively. Then 0007 → 0008 → 0009 → 0010 → 0011, each `psql -X --single-transaction -v ON_ERROR_STOP=1 -f`. *Update 2026-12-14: then 0012 → 0013 the same way (`deploy/README.md` step 6); this approval covers applying them.* |
 | Files | the migration files with the hashes in section 3 |
 | Before | first **repeat the release rehearsal on the server** (Linux locale, section 6), then take and verify a fresh backup |
 | Impact | schema only. The database holds 0 rows. The backend must be restarted with `LOGIN_DATABASE_URL` after 0011. |
 | Recovery | a failed file rolls itself back. Applied files roll back in reverse order with `db/rollback/` (rehearsed for 0011). With 0 rows, drop and rebuild from the backup. |
-| Verification | each post-check NOTICE; then `verify_release.sql -v expect_seed=off` gives `RELEASE\|VERDICT\|OK` (27/27) |
+| Verification | each post-check NOTICE; then `verify_release.sql -v expect_seed=off` gives `RELEASE\|VERDICT\|OK` (27/27; *update 2026-12-14: 32/32 at release level 0013*) |
 | Also | **G6**: pin the 0007–0011 and rollback hashes (section 3) in `db/CHECKSUMS.sha256`, needed *before* G1 so that what is applied is what was reviewed |
 
 ### G2: the real seed
@@ -310,7 +331,7 @@ None of these changes a business rule, RLS, authorization or validation.
 
 | Field | Detail |
 |---|---|
-| Operation | Decide the Q-15 option. The Stage 7 recommendation is (a): refuse plain deactivation of an owner with 409, so Admins use handover-with-deactivation. |
+| Operation | Decide the Q-15 option. The Stage 7 recommendation is (a): refuse plain deactivation of an owner with 409, so Admins use handover-with-deactivation. *Update 2026-12-14: option (a) approved for implementation and implemented (migration 0013, pinned). Applying 0013 is part of G1, not this gate.* |
 | Impact | (a) changes backend behaviour and several e2e tests. Until decided, the pilot rule is "Admins always use handover". |
 | Recovery | n/a |
 | Verification | e2e plus pilot test 8 |
@@ -329,7 +350,7 @@ None of these changes a business rule, RLS, authorization or validation.
 | # | Risk | Mitigation or state |
 |---|---|---|
 | R1 | Not deployed; no real sign-in or pilot test has run | gates G0–G5 |
-| R2 | Q-15 undecided: plain deactivation leaves contacts with an inactive owner | pilot rule: handover only; restore to an inactive owner is refused (HRD09) |
+| R2 | Q-15 undecided: plain deactivation leaves contacts with an inactive owner | pilot rule: handover only; restore to an inactive owner is refused (HRD09). *Update 2026-12-14: decided; the backend refuses it now, the database once 0013 is applied (G1).* |
 | R3 | Whoever holds **both** database logins (`hrdb_app` and `hrdb_login`) can mint sessions | both passwords live only in the server's 0600 pgpass. Closing it fully needs Google token verification inside the database (Stage 7 residual). |
 | R4 | Only Windows (`English_India.1252`) was tested | repeat the rehearsal on the Linux server before G1 |
 | R5 | Single server: database, app and backups on one machine | daily off-host copy and a weekly restore test (`deploy/README.md` section 5) |

@@ -58,7 +58,7 @@ Members of your team see only their own contacts. They cannot delete, transfer o
 
 Status, notes and follow-up dates move with the contact. Every transfer is recorded.
 
-**Someone leaving the team ("handover"):** ask an Admin. The Admin moves *all* of that person's contacts to one person in a single recorded step, optionally deactivating the leaver at the same time. Please do not ask an Admin to just deactivate someone who still has contacts (see section 7).
+**Someone leaving the team ("handover"):** ask an Admin. The Admin moves *all* of that person's contacts to one person in a single recorded step, optionally deactivating the leaver at the same time. A plain deactivation of someone who still owns contacts (deleted ones included) is refused: HRDB says the person owns contacts and offers the handover instead.
 
 ## 5. Export
 
@@ -76,7 +76,8 @@ Status, notes and follow-up dates move with the contact. Every transfer is recor
 
 ## 7. Known limitations of the pilot
 
-- **Deactivating a person who still owns contacts:** the rule is not yet decided (open question Q-15). Admins should always use **handover** (optionally with deactivation) when someone leaves, never plain deactivation.
+- **Deactivating a person who still owns contacts** is refused (decision Q-15, 14 Dec 2026). The Admin uses **handover** with "deactivate", which moves all of their contacts, deleted ones included, and deactivates them in one step. A handover moves at most 2,000 contacts at once; for anyone with more, the Admin first moves some with a selected transfer.
+- **The HR pitch** can be changed only by an Admin (decision 14 Dec 2026). EDs and Members can read it.
 - **Restoring a deleted contact whose owner has left** fails with "owner inactive". The Admin can restore it to another person only through the API for now; there is no screen for it yet.
 - **Dropdown values** (interview mode `Online`/`Offline`; transport `None`/`Own`/`Required`) were set by the developers. Tell us if your team uses other values.
 - **Laptop browsers only;** phones are untested.
