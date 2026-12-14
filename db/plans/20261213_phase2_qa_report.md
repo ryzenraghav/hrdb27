@@ -15,6 +15,8 @@ Every database write in this pass went to throwaway clusters on ports 5475, 5478
 > - Stage 7 90/90, seed rehearsal 197/197 at 0007 and 200/200 at 0011, release rehearsal 35/35.
 >
 > QA-03 is deferred. H-1 is documented, not implemented. **Later on 14 Dec, M-1 (0012) and Q-15 (0013) were approved, implemented and verified on throwaways (H.9); they are not applied to any kept database**, so a database at 0011 (5491) still admits ED pitch writes (H.4). **Phase 2 QA: GO** for the 92-user, 6-team synthetic-format seed rehearsal path, with the conditions in H.8. Nothing is committed, pushed or deployed.
+>
+> **Update 15 Dec 2026:** the browser UI pass was re-run after the fixes and Q-15, on a throwaway stack at 0013 with synthetic data (H.10). QA-01 and QA-02 are confirmed fixed in the UI. The Q-15 handover flow was browser-tested for the first time. 5 new Low-severity UI findings (BV-01 to BV-05) are open, none fixed. (The fixes and docs were committed on 14 Dec, last commit `fdd68f9`, not pushed.)
 
 The rest of this section, and sections B–E, record the original QA run of 13 Dec.
 
@@ -214,6 +216,7 @@ These tables are the **original run (13 Dec)**. Rows marked FAIL were re-tested 
 - **Expected:** readable controls, or a horizontally scrolling table.
 - **Recommended fix:** set `min-w` on the selects, or `overflow-x-auto` with a minimum table width.
 - **Regression test:** a visual check, or a Playwright test at 1024 px if one is added later.
+- *Update 15 Dec 2026 (H.10):* still present. At 1280 × 800 the table fits, but the role select reads "Membe". At 1024 × 768 the table (719 px) scrolls inside its 687 px card, Hand over is clipped and emails wrap. Still DEFERRED.
 
 ### Observations (not defects; decisions or test debt)
 
@@ -348,7 +351,7 @@ Observed in the 0011 E2E run: the six duplicate-name variants all `409 team_name
 
 **Cleanup.** After the runs: no listener on any throwaway port, no `postgres.exe` running from a temporary data folder, no leftover cluster folder. The only `postgres.exe` with `-D` is the 5491 service (not touched). The remaining Node processes are the user's own dev servers.
 
-**Not re-run after the fixes:** the browser UI pass. The Upload notice and error are covered by unit tests and a clean build, and the API behaviour by E2E, but the page itself was not looked at again.
+**Not re-run after the fixes:** the browser UI pass. The Upload notice and error are covered by unit tests and a clean build, and the API behaviour by E2E, but the page itself was not looked at again. *Update 15 Dec 2026: re-run in a browser, see H.10.*
 
 ### H.4 Can an ED write the HR pitch at the database level?
 
@@ -453,6 +456,7 @@ Conditions and blockers for the seed itself. **None of these is cleared by this 
 4. ~~Q-15~~ **Decided (option a) and implemented as 0013 (H.9); not applied.** (deactivating a user who owns contacts; Stage 8 gate G7).
 5. **The real roster file** has not been through the seed tooling in this round; only the synthetic 92/6 roster has. Run the rehearsal with the real file's format (synthetic values) and its dry-run before the real seed.
 6. **Not verified in this round:** both Admins on 5491 (not re-checked; off-limits), and the browser UI after the fixes.
+   *Update 15 Dec 2026: the browser UI after the fixes is now verified on a throwaway stack (H.10). Both Admins on 5491 are still not re-checked.*
 
 ### H.9 M-1 and Q-15 implemented (14 Dec 2026, later)
 
@@ -506,3 +510,31 @@ All runs used throwaway clusters on 127.0.0.1, built from the approved backups a
 - **H.7 "Pitch"** stays true for any database still at 0011, including 5491.
 - **H.8 item 3 (decide M-1)** and **item 4 (Q-15)** are decided and implemented. Applying them needs approval (Stage 8 G1 path, then 0012 and 0013).
 - **5491 stays at 0011.** The updated `deploy/sql/verify_release.sql` now expects 0013, so it would fail there. That is expected, and it was not run against 5491.
+
+### H.10 Browser UI pass after the fixes and Q-15 (15 Dec 2026)
+
+Run with approval on a throwaway stack at **0013**: database on 127.0.0.1:5489, backend 3989 and Vite 5174 from a copy of HEAD `fdd68f9` with no `.env`. Data was synthetic only (`bv-*` users). Sessions were minted through `login_google` as `hrdb_login`, and the desktop app's built-in browser was used. Ports 5432, 5433 and 5491 were not contacted. Everything was deleted afterwards, and the repository state was identical before and after. The full record (setup, per-area results, findings) is in `db/plans/20261214_pre_release_review.md` section 13.
+
+**Result: 50 checks. 44 PASS, 2 PARTIAL, 4 NOT TESTED, 0 FAIL.**
+
+**Re-tests of this report's defects in the UI:**
+
+| Defect | 13 Dec | 15 Dec |
+|---|---|---|
+| QA-01 non-UTF-8 CSV | FAIL | **PASS.** A Windows-1252 file shows the amber "Read as a Windows (Excel …) file" notice with é, ñ, ë and ’ correct. Files containing U+FFFD, UTF-16 without a BOM, or byte 0x81 are refused with the "CSV UTF-8" advice and **0 requests sent**. A UTF-8 file with a BOM is accepted. Tamil, Hindi and accented names are stored byte-identical. Checked as Member and as ED. |
+| QA-02 duplicate team names | FAIL (UI) | **PASS.** Create " qa  team x " and rename to " qa  team x " or "QA TEAM X" give 409 "A team with this name already exists". |
+| QA-03 narrow Users table | cosmetic | **Still present**, also at 1280 px (see QA-03). DEFERRED. |
+| Pitch Admin-only (H.1) | n/a | **PASS.** Member and ED see `/pitch` read-only, `/admin/pitch` is "Page not found", and `POST /api/hr-pitch` gives 403. |
+
+**Also re-checked:**
+- the rows of B.2–B.8: role routing, delete and restore, filters, the ED view, import duplicates and commit, the audit view, and the dashboards;
+- the Q-15 handover flow: refused deactivation, handover with active, deleted and deleted-only contacts, "Also deactivate", and session revocation in an open tab.
+
+**New findings, all Low or Low–Medium UX or copy, none fixed** (details in review section 13):
+- **BV-01:** a stale transfer's message is cleared at once.
+- **BV-02:** there is no "Last edited by" for the pitch.
+- **BV-03:** the deactivate confirmation text has been out of date since Q-15.
+- **BV-04:** the Q-15 toast is short-lived and sits under the modal.
+- **BV-05:** restoring a contact whose owner is inactive has no owner picker; this was already a known limitation, and a workaround was found.
+
+**Not tested:** Google sign-in, Admin replacement, the 2,000-contact limit, and the report-only CSP (it needs the Caddy-served build). The HttpOnly flag of a server-issued cookie also needs Google sign-in.

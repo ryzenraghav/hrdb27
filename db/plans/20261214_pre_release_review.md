@@ -246,6 +246,8 @@ This is best wrapped as a small reviewed script, `tests/db/seed/validate_real_ro
 
 ## 9. Browser verification checklist
 
+*Update 15 Dec 2026: this checklist was run with approval on a throwaway stack at 0013 with synthetic data; results and findings are in section 13. The checklist below is kept as written.*
+
 **Setup**
 - Use an isolated stack: a throwaway cluster at **0013** plus the dev backend and frontend on non-default ports.
 - `DATABASE_URL` and `LOGIN_DATABASE_URL` point at the throwaway.
@@ -262,8 +264,8 @@ This is best wrapped as a small reviewed script, `tests/db/seed/validate_real_ro
 | A5 | Deactivate a member who owns nothing | Succeeds directly, as before; their sessions are signed out. |
 | A6 | Deactivate the team's ED; deactivate or demote an Admin | `ed_locked` / `admin_replacement_required` messages, **not** `owner_has_contacts` (precedence unchanged). |
 | A7 | Open **Hand over** from the row button, close it, then trigger A1 on someone else | The row-button handover opens **unticked**; the refusal path opens **ticked**. |
-| A8 | `/admin/deleted`: restore a contact whose owner is inactive | "owner inactive" message (no UI to choose a new owner; known limitation). |
-| A9 | `/admin/pitch`: add, edit and delete a section | Works. "Last edited by" shows the Admin. |
+| A8 | `/admin/deleted`: restore a contact whose owner is inactive | "owner inactive" message (no UI to choose a new owner; known limitation). *15 Dec: confirmed; workaround found, see BV-05.* |
+| A9 | `/admin/pitch`: add, edit and delete a section | Works. "Last edited by" shows the Admin. *15 Dec: the edits work, but no screen shows "Last edited by"; see BV-02.* |
 | A10 | `/admin/teams`: create "QA Team X" then " qa  team x " | Second refused: "A team with this name already exists". Renaming to a case variant of another team is refused too. |
 | A11 | `/admin/audit` | `user.updated` and `contacts.handed_over` rows for A2. No row for the refused A1. |
 
@@ -348,7 +350,7 @@ The 54 planned files equal the working tree's changed and new files exactly, wit
 - pinning 0007–0011 (G6);
 - applying 0007–0013 to any kept database (G1);
 - the full Linux rehearsal; *(update 14 Dec: done in a disposable container, 45/45, section 12; S5 with systemd and the run on the server remain)*
-- the browser UI checks (section 9 checklist on an isolated stack at 0013; not run since the Phase 2 fixes, and never for the Q-15 handover flow);
+- the browser UI checks (section 9 checklist on an isolated stack at 0013; not run since the Phase 2 fixes, and never for the Q-15 handover flow); *(update 15 Dec: run on a throwaway stack with synthetic data, section 13)*
 - Tier 2 roster validation;
 - the seed (G2);
 - Stage 8.
@@ -388,3 +390,62 @@ afterwards, and the user's own Docker containers and images were left as they we
 - **Docker note:** Docker Desktop first failed to start (stale socket files in `%LOCALAPPDATA%\Docker\run`); it ran after the user restarted it. "Reset to factory defaults" was not used.
 
 **Still outstanding, each needing its own approval:** S5 and a rehearsal on the provisioned server (with systemd) before G1; browser UI checks; real roster validation (Tier 2); committing the four fixes; G0, G1 (0007–0013), G2 (seed), G3, G4 (push), G5, G6 (pin 0007–0011); Stage 8.
+
+*Update 15 Dec 2026: the four fixes were committed in `fdd68f9` (not pushed), and the browser UI checks were run (section 13).*
+
+---
+
+## 13. Browser UI validation (15 Dec 2026)
+
+Run with approval on a **throwaway stack** with **synthetic data only** (`bv-*@svce.ac.in` users, contact phones `91000001xx`–`91000007xx` and the pilot CSVs' `90000000xx`, emails `@example.org`). No real accounts, roster or Google sign-in were used. Ports 5432, 5433 and 5491 were never contacted, and no kept database was touched.
+
+**Setup**
+- **Database:** throwaway PostgreSQL 19 on 127.0.0.1:**5489**, built with `tests/db/lib/throwaway_cluster.sh` from the approved schema-only backup (SHA checked). Then `provision_hrdb_login.sql` and migrations 0007 → 0013, each in one transaction. `verify_release` **32/32** before fixtures.
+- **App:** backend (port **3989**) and Vite (port **5174**) ran from a `git archive` copy of HEAD `fdd68f9` outside the repository. The copy had no `.env`, and its `node_modules` were junctions to the repository's. Every database setting was passed explicitly.
+- **Fixture:** 2 Admins, 2 EDs with teams A and B, 1 free ED, and Members:
+  - A1, owning contacts;
+  - A2, owning active and deleted contacts;
+  - A3, owning only deleted contacts;
+  - A4, owning nothing;
+  - B1.
+- **Sessions:** minted through `hrdb_auth.login_google` as `hrdb_login`; the cookie was set by script, since Google cannot run locally. `127.0.0.1` and `localhost` gave two separate cookie jars, so two users could be signed in at once.
+- **CSV files:** served from the copy and attached to the page's file input by script, so the app's own decoding path ran.
+- **Browser:** the desktop app's built-in browser.
+- **Direct database changes (throwaway only):**
+  - S5: expired one session;
+  - A8: gave one deleted contact an inactive owner, a state 0013 makes unreachable in the app.
+
+**Result: 50 checks. 44 PASS, 2 PARTIAL, 4 NOT TESTED, 0 FAIL.** Five UI findings are below (BV-01 to BV-05); none was fixed.
+
+| Area | Checks | Result |
+|---|---|---|
+| Sign-in and sessions | S1 sign-in page, S2 role routing (Member, ED, Admin), S3 sign-out and Back, S4 sign out everywhere, S5 expired session in an open tab | PASS. S1: the only outside request is Google Fonts (in `index.html`, allowed by the CSP). S4: there is no "sign out everywhere" control in the UI; `POST /auth/logout-all` was called directly, and the other tab was signed out. |
+| S6 storage and cookie | storage empty; no token in bodies | PARTIAL: the HttpOnly flag of a **server-issued** cookie cannot be checked without Google sign-in (covered by backend E2E). |
+| Member | M1 pitch read-only, M2 uploads (E3–E5 for self), M3 signed out after handover, M4 admin and ED routes, T4 other team's contact by URL, Member export | PASS. M2: Tamil, Hindi and accented names stored byte-identical (md5 of the stored values = the source). M3: next request 401, "Your session has ended". |
+| ED | E1, E2, E3–E5 (recipient picker lists team A members only), E6 | PASS. ED pitch write and `scope: all` export are refused with 403. |
+| CSV (pilot 3–6) | U1 template, U2 preview saves nothing, U3 mixed file reasons, U4 commit once and idempotent replay, U5 BOM, U6 a 0x81 byte | PASS. U1 checked through the API (the Download button was not clicked, to write no file). U4: replay with the same import key gives `replayed: true` and adds 0. |
+| Export (pilot 9) | U7 | PASS: team-only, deleted contacts excluded, `=1+1` exported as `'=1+1`, BOM; ED B sees only team B. |
+| Contacts (pilot 7, 10) | C1 bulk transfer and a stale transfer; C2 duplicate phone, Blacklisted (ED refused, Admin allowed), delete with a reason, restore conflict | PASS, with **BV-01**. Delete is hidden for a Blacklisted contact. |
+| Handover and deactivation (Q-15) | A1–A7, A8 | PASS, with **BV-03**, **BV-04** and **BV-05**. A6 was also checked with the ED owning a contact: still `ed_locked`, not `owner_has_contacts`. A2: session revoked as `user_inactive` in the database. |
+| Pitch | A9 | PARTIAL: add, edit (with `{caller_name}`) and delete work; `updated_by` is recorded; **BV-02**. |
+| Teams | A10 (create and rename variants), T1 ED picker, T2 move a member, T3 ED role change | PASS: 409 "A team with this name already exists" for " qa  team x " and "QA TEAM X". |
+| Audit (pilot 11) | A11, AU1 | PASS: every action has an actor and time; no row for refused actions; no phones or emails in any row; the type filter and Details work (Details include `deleted_contacts_moved`). Single reassignment and status changes are in `status_history` by design (QA O-3). Minor: the list summary of a handover omits the deleted count ("0 contact(s)" for A4). |
+| Cross-cutting | D1 dashboards, X1 console, X2 no tokens or hashes in bodies, X3 widths | PASS. X1: only "Failed to load resource" lines for the 4xx responses the tests provoked. X3: QA-03 is visible at 1280 px too (role select reads "Membe"); at 1024 px the table scrolls inside its card and Hand over is clipped. |
+| Not tested | Google sign-in (pilot 1), Admin replacement (pilot 12), the 2,000-contact handover limit, the report-only CSP (Stage 8 R6) | NOT TESTED: Google is not available locally; the two optional tests were not approved for this run; the CSP is only sent by Caddy, not by the Vite dev server. |
+
+**Findings (none fixed; each needs its own decision):**
+
+| ID | Severity | Finding | Where |
+|---|---|---|---|
+| BV-01 | Low (UX) | After `409 transfer_stale` the dialog sets the error, then `loadPreview` clears it at once and re-previews, so the user sees a refreshed preview with no explanation. Nothing moves, so data is safe. | `frontend/src/components/contacts/TransferDialog.tsx` (lines 84–85 call `loadPreview`, which clears the error at line 62) |
+| BV-02 | Low | The checklist (A9) expects "Last edited by" on the pitch. No screen shows it, and `GET /api/hr-pitch` returns no editor, although `hr_pitch.updated_by` is recorded correctly. Either drop the expectation or add the display. | pitch API and pages |
+| BV-03 | Low (copy) | The deactivate confirmation still says "Their contacts stay in HRDB: reassign them from All contacts." Since Q-15 an owner cannot be deactivated without a handover. | `/admin/users` confirm dialog |
+| BV-04 | Low (UX) | The ~200-character Q-15 refusal toast shows for 3.5 s, partly under the handover dialog that opens at the same moment. The toast is dark slate with a red icon. | `frontend/src/components/ui/Toast.tsx` |
+| BV-05 | Low–Medium | Known limitation confirmed. Restoring a contact whose owner is inactive says "choose a new owner to restore it to", but the dialog has no owner picker; the page calls `restoreContact(id)` without `ownerId`. **Workaround:** Users → Hand over on the deactivated owner moves the deleted contact; the restore then works. Since 0013 the state arises only from deactivations made before 0013. | `frontend/src/pages/admin/DeletedContacts.tsx` |
+
+**Cleanup:** backend, Vite and the cluster were stopped by PID, and the cluster folder, junctions and copy were deleted. The listening ports, `git status`, HEAD and the hashes of the 3 proposal drafts are identical to before the run, and `sha256sum -c db/CHECKSUMS.sha256` passes. `backend/.env` was not touched.
+
+**Still outstanding:**
+- decisions on BV-01 to BV-05 and QA-03;
+- the four NOT TESTED items, on the deployed pilot;
+- everything listed at the end of section 12.
