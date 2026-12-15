@@ -1,4 +1,4 @@
-# SHA-256 checksums of the HRDB migration and rollback files (6 + 6, then 2 + 2 for 0012 and 0013).
+# SHA-256 checksums of the HRDB migration and rollback files (6 + 6, then 2 + 2 for 0012 and 0013, then 5 + 5 for 0007-0011).
 # Format: GNU coreutils sha256sum binary mode ("<64 hex digits> *<path>"), paths relative to the repository root.
 # Verify from the repository root:  sha256sum -c db/CHECKSUMS.sha256
 # Computed from the files on disk on 2026-12-11. The 0005/0006 values also appear in db/plans/20261211_apply_0005_0006.md.
@@ -16,8 +16,21 @@ b9daf65910dfc36eb9e4da30754ab74013c6f3819fb7cb6d2193c32ef5706231 *db/rollback/20
 df1171eb3b40ad4089f86617301044eb6e1a20b5ffec874a18c325f64c8d1d4f *db/rollback/20261211_0005_contact_ownership_rules.down.sql
 67d55406f68851530a92d1b255516d9dc6100eedb015c72e9d81b269ca3d27b3 *db/rollback/20261211_0006_revoke_sessions_on_deactivation.down.sql
 # 0012 (M-1) and 0013 (Q-15), approved for implementation 2026-12-14 and pinned on 2026-12-14. NOT applied to any
-# kept database. 0007-0011 are not pinned here (Stage 8 gate G6, a separate approval).
+# kept database.
 defe37becd05c1a694dd148e75fc06404e8bee905153de2c2cc0c88b630ac584 *db/migrations/20261214_0012_hr_pitch_admin_writes.sql
 0249b896a0e3a7e1989d3fa3dfa2632ecb9855e8b71e7ab67c03e1ad3b97e552 *db/rollback/20261214_0012_hr_pitch_admin_writes.down.sql
 f43f82efdf1f17555be1a4be5e137b69b3207b42832a8238191634ab5c32a225 *db/migrations/20261214_0013_deactivation_requires_handover.sql
 3e1236ca20d44b0506b7ad53bd31a30ea68e93a51c7b7ea5c46e16630c97dcac *db/rollback/20261214_0013_deactivation_requires_handover.down.sql
+# 0007-0011 and their rollbacks, pinned on 2026-12-15 under Stage 8 gate G6 (approved 2026-12-15). The migration values
+# match those recorded in db/plans/20261213_stage8_live_pilot_release.md section 3; all 10 files match commit 39e148c.
+# NOT applied to any kept database (that is gate G1).
+f3e5f6a572e9aec108ab5a0f4334667f9811762d72e433759527ffa8e5e64e08 *db/migrations/20261212_0007_two_active_admins.sql
+c78543f3eed3f66cd28fbc3a7822bc8088b7361667620fd2528f259d73b86513 *db/migrations/20261213_0008_contact_integrity.sql
+c9764b80eb7798cb92125e08b56d83f88c12f0be40ce3a23de0ca353141e3c88 *db/migrations/20261213_0009_audit_and_contact_lifecycle.sql
+e77b2882965482649bea2f280e3f2ab02d321e40e1e2a6c65e16ff37b190224c *db/migrations/20261213_0010_concurrency_and_ownership_guards.sql
+996459fb4af9cf775898a25a77ced3f1a0d7ae60d02828ca5d33ac1c49d219e4 *db/migrations/20261213_0011_identity_and_integrity_hardening.sql
+3b1488fba0252394d6573bbfd72c7526ea662df378b76b5b85a22669a1c911b9 *db/rollback/20261212_0007_two_active_admins.down.sql
+caac99d42b16e1b9b82ab1ffd68508cc43126a23700d02a15a78b3217a5e0498 *db/rollback/20261213_0008_contact_integrity.down.sql
+5371f3bd8a41cfafb3b768853d3cf786d12f2653b9d33a29dedf213c257272e7 *db/rollback/20261213_0009_audit_and_contact_lifecycle.down.sql
+a0cc06d2153e8338554b0ac55109c833ea7c911b710cdec03806b726773b626f *db/rollback/20261213_0010_concurrency_and_ownership_guards.down.sql
+533a255076cce2f276cc5fcb426d36a17daa3550431a9f691dd87fe8110eb5c1 *db/rollback/20261213_0011_identity_and_integrity_hardening.down.sql
