@@ -269,6 +269,16 @@ chown hrdbtest /home/hrdbtest/released.dump*
 asuser "cd $T && PGBIN=$PGB PORT=5496 BACKUP=/home/hrdbtest/released.dump EXPECT=/home/hrdbtest/released.dump.expect bash scripts/db/verify_backup.sh" >"$LOG/verify_released.log" 2>&1
 check B5 "the decrypted nightly backup restores and matches (verify_backup.sh, hrdb_login recreated)" "$(ok "$(grep -q 'VERIFY|OK' "$LOG/verify_released.log" && echo y)")"
 rm -f "$D"
+# 16 Dec 2026: the off-host pull account (deploy/HOSTING.md section 4) reads the encrypted copies only.
+getent group hrdbpull >/dev/null || groupadd hrdbpull
+id hrdbpull >/dev/null 2>&1 || useradd -M -g hrdbpull -s /usr/sbin/nologin hrdbpull
+usermod -aG hrdbpull postgres
+runuser -u postgres -- env PGPORT=$DBPORT HRDB_BACKUP_DIR=$BD HRDB_BACKUP_RECIPIENTS=/etc/hrdb/backup-age-recipients bash /tmp/deploy/hrdb-backup.sh >"$LOG/backup_pull.log" 2>&1
+PB=$?; NEW=$(ls -t "$BD"/offsite/*.age | head -1); PLAIN=$(ls -t "$BD"/*.dump | head -1)
+check B6 "with the hrdbpull group: the pull account reads the encrypted copy but cannot list the folder or read a plain dump" \
+  "$(ok "$( [ $PB -eq 0 ] && runuser -u hrdbpull -- head -c 1 "$NEW" >/dev/null 2>&1 && ! runuser -u hrdbpull -- head -c 1 "$PLAIN" >/dev/null 2>&1 \
+            && ! runuser -u hrdbpull -- ls "$BD" >/dev/null 2>&1 && runuser -u hrdbpull -- ls "$BD/offsite" >/dev/null 2>&1 \
+            && [ "$(stat -c %a "$PLAIN")" = 600 ] && echo y)")"
 
 # ---- X. SSH and firewall (configuration only) ---------------------------------------------------------
 cp "$REPO/deploy/sshd_hrdb.conf" /etc/ssh/sshd_config.d/10-hrdb.conf

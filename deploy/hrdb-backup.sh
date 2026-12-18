@@ -7,6 +7,10 @@
 #     neither it nor the off-host store can decrypt; the private key stays offline with the owner.
 #     The off-host copy is PULLED by another machine (deploy/README.md section 5): this script never
 #     sends data anywhere.
+#  4. 16 Dec 2026: the off-host PULL needs read access to the encrypted copies only. If the group
+#     HRDB_PULL_GROUP (default hrdbpull) exists and the postgres OS user is in it, the folder can be
+#     entered (0710, not listed) and offsite/ is readable by that group (0750, files 0640). The plain
+#     dumps stay 0600 and unreadable to it. Without the group nothing changes (0700/0600).
 # Restore test (weekly, on another machine): decrypt, `sha256sum -c`, then scripts/db/verify_backup.sh
 # (create hrdb_app and hrdb_login first; verify_backup.sh does that on its throwaway).
 set -euo pipefail
@@ -14,9 +18,16 @@ DIR=${HRDB_BACKUP_DIR:-/var/backups/hrdb}
 OFFSITE="$DIR/offsite"
 RECIPIENTS=${HRDB_BACKUP_RECIPIENTS:-/etc/hrdb/backup-age-recipients}
 KEEP_DAYS=${KEEP_DAYS:-14}
+PULL_GROUP=${HRDB_PULL_GROUP:-hrdbpull}
 umask 077
 mkdir -p "$DIR" "$OFFSITE"
 chmod 0700 "$DIR" "$OFFSITE"
+PULL=""
+if getent group "$PULL_GROUP" >/dev/null 2>&1 && id -nG | tr ' ' '\n' | grep -qx "$PULL_GROUP"; then
+  PULL=$PULL_GROUP
+  chgrp "$PULL" "$DIR" "$OFFSITE"
+  chmod 0710 "$DIR"; chmod 0750 "$OFFSITE"
+fi
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)
 NAME="hrdb27-$STAMP.dump"
 F="$DIR/$NAME"
@@ -29,6 +40,10 @@ if [ -s "$RECIPIENTS" ]; then
   mv "$OFFSITE/$NAME.age.partial" "$OFFSITE/$NAME.age"
   cp "$F.sha256" "$OFFSITE/$NAME.sha256"                              # hash of the PLAIN dump: check after decrypting
   ( cd "$OFFSITE" && sha256sum "$NAME.age" > "$NAME.age.sha256" )   # transfer check
+  if [ -n "$PULL" ]; then
+    chgrp "$PULL" "$OFFSITE/$NAME.age" "$OFFSITE/$NAME.sha256" "$OFFSITE/$NAME.age.sha256"
+    chmod 0640 "$OFFSITE/$NAME.age" "$OFFSITE/$NAME.sha256" "$OFFSITE/$NAME.age.sha256"
+  fi
   find "$OFFSITE" -maxdepth 1 -name 'hrdb27-*' -mtime +"$KEEP_DAYS" -delete
 else
   echo "WARNING: $RECIPIENTS is missing or empty: no encrypted off-host copy was made" >&2
