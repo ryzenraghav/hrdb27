@@ -4,6 +4,13 @@ This is the step-by-step procedure for the ED pilot. **Every step marked GATE ne
 
 Report and evidence: `db/plans/20261213_stage8_live_pilot_release.md`.
 
+> **Update 16 Dec 2026.** The owner now requires **free hosting with no credit card**.
+> - **Where to run it:** `deploy/HOSTING.md`. The recommendation is one Azure for Students VM, paid from the student
+>   credit, with no card. That is the same single-VM layout as below, so this runbook is unchanged.
+> - **The cost line in section 1 and the table in section 6 are superseded** by that file.
+> - **Release-day and rollback checklists:** `deploy/CHECKLISTS.md`.
+> - **Off-host pull:** the pull account and its permissions are in `deploy/HOSTING.md` section 4 (rehearsal check B6).
+
 ## 1. Architecture (recommended)
 
 One small Linux server holds everything:
@@ -61,7 +68,7 @@ The order is fixed by the migrations' own dependency checks, which the rehearsal
 | 3 | Role `hrdb_app` | **G1** | `CREATE ROLE hrdb_app LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOBYPASSRLS NOINHERIT;` then `\password hrdb_app` | — |
 | 4 | Restore the verified laptop backup (schema at 0006, no rows) | **G1** | `pg_restore -d hrdb27 --single-transaction --exit-on-error <backup>.dump`, after `sha256sum -c` | `deploy/sql/verify_release.sql` reports 0005/0006 only |
 | 5 | Role `hrdb_login` | **G1** | `psql -X -d hrdb27 --single-transaction -v ON_ERROR_STOP=1 -f deploy/sql/provision_hrdb_login.sql`, then `\password hrdb_login` | NOTICE `hrdb_login created` |
-| 5a | Check the migration files before applying them | **G1** | From the repository root: `sha256sum -c db/CHECKSUMS.sha256` (pins 0001–0006, 0012, 0013 and their rollbacks); for 0007–0011, compare `sha256sum` with the values recorded in `db/plans/20261213_stage8_live_pilot_release.md` until gate G6 pins them | Every line `OK`; any mismatch stops the release |
+| 5a | Check the migration files before applying them | **G1** | From the repository root: `sha256sum -c db/CHECKSUMS.sha256` (pins 0001–0013 and their rollbacks, 26 files; 0007–0011 were pinned at gate G6 on 15 Dec 2026) | 26 lines `OK`; any mismatch stops the release |
 | 6 | Migrations 0007, 0008, 0009, 0010, 0011, 0012, 0013, one at a time, in this order | **G1** | `psql -X -d hrdb27 --single-transaction -v ON_ERROR_STOP=1 -f db/migrations/<file>` | Each prints its post-check NOTICE. Any error stops everything (nothing from that file is applied). Each refuses to run before its predecessor and refuses to run twice. 0012 (M-1) makes HR pitch writes Admin-only; 0013 (Q-15) refuses deactivating a user who owns contacts. |
 | 7 | Release verification (read-only) | — | `PGOPTIONS='-c default_transaction_read_only=on' psql -X -d hrdb27 -At -v expect_seed=off -f deploy/sql/verify_release.sql` | `RELEASE\|VERDICT\|OK` (32 checks). It requires 0013: a database stopped at 0011 fails the 0012/0013 checks by design. |
 | 8 | Backup after migrations | — | `hrdb-backup.sh`; copy off-host | SHA-256 recorded |
