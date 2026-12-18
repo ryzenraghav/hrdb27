@@ -58,6 +58,7 @@ export default function UsersPage() {
   const [handoverFrom, setHandoverFrom] = useState<User | null>(null)
   // Q-15: after a refused deactivation the handover opens with "Also deactivate" ticked.
   const [handoverDeactivate, setHandoverDeactivate] = useState(false)
+  const [handoverNotice, setHandoverNotice] = useState<string | undefined>(undefined)
   const receivers = useMemo(() => assignableOwners(me, users.data ?? []), [me, users.data])
 
   const teamName = useMemo(() => new Map((teams.data ?? []).map((t) => [t.id, t.name])), [teams.data])
@@ -80,10 +81,13 @@ export default function UsersPage() {
       await updateUser(u.id, patch)
       toast.success(`${displayName(u)} updated`)
     } catch (e) {
-      toast.error((e as Error).message)
       if (patch.isActive === false && isOwnerHasContacts(e)) {
+        // BV-04: the explanation goes inside the handover dialog, which opens at once, not in a toast under it.
         setHandoverDeactivate(true)
+        setHandoverNotice((e as Error).message)
         setHandoverFrom(u)
+      } else {
+        toast.error((e as Error).message)
       }
     } finally {
       users.reload()
@@ -293,7 +297,7 @@ export default function UsersPage() {
                                 {u.isActive ? 'Active' : 'Deactivated'}
                               </button>
                             )}
-                            <Button size="sm" variant="ghost" icon={<ArrowRightLeft className="size-4" />} aria-label={`Hand over ${name}'s contacts`} onClick={() => { setHandoverDeactivate(false); setHandoverFrom(u) }}>
+                            <Button size="sm" variant="ghost" icon={<ArrowRightLeft className="size-4" />} aria-label={`Hand over ${name}'s contacts`} onClick={() => { setHandoverDeactivate(false); setHandoverNotice(undefined); setHandoverFrom(u) }}>
                               Hand over
                             </Button>
                           </div>
@@ -362,7 +366,7 @@ export default function UsersPage() {
       </Modal>
 
       <TransferDialog
-        source={handoverFrom ? { kind: 'handover', from: handoverFrom, deactivate: handoverDeactivate } : null}
+        source={handoverFrom ? { kind: 'handover', from: handoverFrom, deactivate: handoverDeactivate, notice: handoverNotice } : null}
         owners={receivers}
         onClose={() => setHandoverFrom(null)}
         onDone={(r) => {
@@ -388,7 +392,7 @@ export default function UsersPage() {
         title={toggle ? `${toggle.isActive ? 'Deactivate' : 'Reactivate'} ${displayName(toggle)}?` : ''}
         message={
           toggle?.isActive
-            ? 'They are signed out now and cannot sign in again. Their contacts stay in HRDB: reassign them from All contacts.'
+            ? 'They are signed out now and cannot sign in again. Someone who owns contacts (deleted ones included) cannot be deactivated here: use Hand over with "Also deactivate" instead.'
             : 'They will be able to sign in again.'
         }
         confirmLabel={toggle?.isActive ? 'Deactivate' : 'Reactivate'}

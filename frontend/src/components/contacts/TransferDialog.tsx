@@ -11,8 +11,11 @@ import { Modal } from '../ui/Modal'
 import { Spinner } from '../ui/States'
 import { StatusBadge } from './StatusBadge'
 
-/** `deactivate` preselects "Also deactivate" (Q-15: the Users page opens it after a refused deactivation). */
-type Source = { kind: 'selected'; contactIds: string[] } | { kind: 'handover'; from: User; deactivate?: boolean }
+/**
+ * `deactivate` preselects "Also deactivate" (Q-15: the Users page opens it after a refused
+ * deactivation); `notice` explains why the dialog opened (BV-04: shown inside the dialog, not in a toast).
+ */
+type Source = { kind: 'selected'; contactIds: string[] } | { kind: 'handover'; from: User; deactivate?: boolean; notice?: string }
 
 /**
  * Stage 4: move several contacts to one new owner, in two steps.
@@ -56,10 +59,11 @@ function TransferForm({ source, owners, onClose, onDone }: Props) {
         ? { kind: 'selected', contactIds: source.contactIds, toOwnerId: to }
         : { kind: 'handover', fromOwnerId: source.from.id, toOwnerId: to }
 
-  async function loadPreview(to: string) {
+  /** `keepMessage` stays visible above the new preview (BV-01: why the preview was refreshed). */
+  async function loadPreview(to: string, keepMessage: string | null = null) {
     setToOwnerId(to)
     setPreview(null)
-    setError(null)
+    setError(keepMessage)
     const r = request(to)
     if (!r) return
     setLoading(true)
@@ -81,8 +85,10 @@ function TransferForm({ source, owners, onClose, onDone }: Props) {
       const result = await commitTransfer(r, preview.token, { reason: reason.trim() || undefined, deactivateFrom: deactivate })
       onDone(result)
     } catch (e) {
-      setError((e as Error).message)
-      if (isApiError(e) && e.code === 'transfer_stale') void loadPreview(toOwnerId)
+      const message = (e as Error).message
+      // BV-01: nothing moved; refresh the preview and keep saying why, so the user reviews it again.
+      if (isApiError(e) && e.code === 'transfer_stale') void loadPreview(toOwnerId, `${message} Check the refreshed list below, then confirm again.`)
+      else setError(message)
     } finally {
       setBusy(false)
     }
@@ -115,6 +121,11 @@ function TransferForm({ source, owners, onClose, onDone }: Props) {
       }
     >
       <div className="space-y-4 text-sm">
+        {source?.kind === 'handover' && source.notice && (
+          <p className="rounded-lg bg-amber-50 px-3 py-2 text-amber-800" role="status">
+            {source.notice}
+          </p>
+        )}
         <Field label="New owner" htmlFor="transfer-to" required>
           <Select id="transfer-to" value={toOwnerId} onChange={(e) => void loadPreview(e.target.value)}>
             <option value="">Choose…</option>
