@@ -7,6 +7,13 @@
 - Ports 5432, 5433 and 5491 were never contacted, and no kept database, `.env` file or credential was read or changed.
 - Nothing was pushed or deployed.
 
+> **Update 2026-12-19 (Azure, systemd).** `deploy/rehearsal/linux_rehearsal.sh` passed **47/47 with systemd**
+> (S5 included) on a disposable Azure for Students VM, release `e97ad1d`. The first run failed H1–H10, except H6.
+> The rehearsal had validated the Caddyfile as root, and Caddy then could not open its log. The fix is committed
+> locally. Blocker 7's rehearsal part is closed. Blockers 1 and 2 are met: a VM and the name
+> `hrdb-pilot.indiasouthcentral.cloudapp.azure.com` exist, but the production VM is not built yet. Full record:
+> `db/plans/20261219_azure_systemd_rehearsal.md`.
+
 ## Verdict: **READY AFTER EXTERNAL CONFIGURATION**
 
 **What is ready.** The code, the migrations, the deployment tooling and the runbooks pass every test that can run
@@ -144,7 +151,8 @@ was in the **new rehearsal script's own expectations**, fixed before run 3:
 None was a product defect, and no product code was changed to make a check pass.
 
 **Not executable here:**
-- systemd unit hardening (S5). Docker Desktop cannot boot systemd without privileges.
+- systemd unit hardening (S5). Docker Desktop cannot boot systemd without privileges. *(Update 19 Dec: passed on
+  an Azure VM, 47/47; see `20261219_azure_systemd_rehearsal.md`.)*
 - Google sign-in, the firewall, and public HTTPS.
 
 All of these are on the release checklist for the real VM.
@@ -191,5 +199,5 @@ subscription is disabled, not billed, when the credit runs out. It runs exactly 
 | 4 | No offline backup key | `age-keygen -o hrdb-backup.key`. Store it offline. Put the public key on the server. |
 | 5 | Gates G5, G1, G2, G3 (and G0, a copy of the verified base backup to the VM) | Approve each when its checklist step is reached (`deploy/CHECKLISTS.md` B). |
 | 6 | Real roster CSV | Prepare it outside the repository. The seed dry run validates it before anything is written. |
-| 7 | Checks that need the real server | Run `deploy/rehearsal/linux_rehearsal.sh` **with systemd** on the VM (S5). Run pilot tests 1–12 on the site: Google sign-in, HttpOnly cookie, CSP, Admin replacement. |
+| 7 | Checks that need the real server | Run `deploy/rehearsal/linux_rehearsal.sh` **with systemd** on the VM (S5). Run pilot tests 1–12 on the site: Google sign-in, HttpOnly cookie, CSP, Admin replacement. *(19 Dec: the rehearsal with systemd passed 47/47 on a disposable Azure VM. The pilot tests remain.)* |
 | 8 | Push of the 16 Dec commits | Approve the push of `hrdb/pre-review-baseline`. Nothing has been pushed. |

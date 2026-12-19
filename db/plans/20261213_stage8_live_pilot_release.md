@@ -55,6 +55,11 @@
 >   0007–0011); browser UI checks; real roster validation; Stage 8 itself. Repeat the rehearsal on the provisioned
 >   server, with systemd, before G1 (R4).
 
+> **Update 2026-12-19 (R4 closed).** The rehearsal passed **47/47 with systemd**, S5 included, on a disposable Azure
+> VM: Ubuntu 24.04.5, PostgreSQL 19.0, release `e97ad1d`. It ran there before the production VM, which will be
+> built fresh, so the rehearsal leaves nothing on it. The first run exposed a Caddy log-ownership fault, now fixed.
+> See `db/plans/20261219_azure_systemd_rehearsal.md`. G0, G1, G2 and G3 are unchanged and still gated.
+
 ## Verdict: **NOT READY**
 
 Nothing is deployed, and live `hrdb27` is unchanged at migration 0006 with no users. The release has been **prepared and rehearsed**; every remaining step is behind an approval gate (section 9), and some steps need decisions or resources that only the owner can provide:
@@ -234,7 +239,7 @@ With `-v expect_seed=on` it adds the user-structure checks: 6 teams, 2/6/84 acti
 | Backend integration at 0010, 0009, 0008 | 73/73 each (Stage 8 morning run) | |
 | Backend integration at 0011 | 14 failures | **Expected.** The suite sets `app.user_id` directly and pins the pre-0011 policy text; it does not support 0011. e2e covers 0011. |
 | Pilot tests 1–12 on a deployed site | **NOT RUN** | needs deployment |
-| Linux locale (`en_IN.UTF-8` / `C.UTF-8`) | **NOT VERIFIED** | Every test ran on Windows (`English_India.1252`). The rehearsal must be repeated on the server before the live writes (gate G1 verification). *Update 2026-12-14: verified in a disposable Ubuntu 24.04 container at `en_IN.UTF-8` (45/45; see the update at the top). The run on the actual server, with systemd (S5), remains.* |
+| Linux locale (`en_IN.UTF-8` / `C.UTF-8`) | **NOT VERIFIED** | Every test ran on Windows (`English_India.1252`). The rehearsal must be repeated on the server before the live writes (gate G1 verification). *Update 2026-12-14: verified in a disposable Ubuntu 24.04 container at `en_IN.UTF-8` (45/45; see the update at the top). The run on the actual server, with systemd (S5), remains.* *Update 2026-12-19: verified with systemd on a disposable Azure VM at `en_IN.UTF-8`, 47/47.* |
 
 ## 7. Hosting recommendation and production configuration
 
@@ -384,7 +389,7 @@ None of these changes a business rule, RLS, authorization or validation.
 | R1 | Not deployed; no real sign-in or pilot test has run | gates G0–G5 |
 | R2 | Q-15 undecided: plain deactivation leaves contacts with an inactive owner | pilot rule: handover only; restore to an inactive owner is refused (HRD09). *Update 2026-12-14: decided; the backend refuses it now, the database once 0013 is applied (G1).* |
 | R3 | Whoever holds **both** database logins (`hrdb_app` and `hrdb_login`) can mint sessions | both passwords live only in the server's 0600 pgpass. Closing it fully needs Google token verification inside the database (Stage 7 residual). |
-| R4 | Only Windows (`English_India.1252`) was tested | repeat the rehearsal on the Linux server before G1. *Update 2026-12-14: passed 45/45 in a disposable Ubuntu 24.04 container; S5 (systemd) and the run on the server remain.* |
+| R4 | Only Windows (`English_India.1252`) was tested | repeat the rehearsal on the Linux server before G1. *Update 2026-12-14: passed 45/45 in a disposable Ubuntu 24.04 container; S5 (systemd) and the run on the server remain.* *Update 2026-12-19: passed 47/47 with systemd on a disposable Azure VM (`20261219_azure_systemd_rehearsal.md`). Closed.* |
 | R5 | Single server: database, app and backups on one machine | daily off-host copy and a weekly restore test (`deploy/README.md` section 5) |
 | R6 | CSP is report-only at first | enforce it after the sign-in is checked in a browser |
 | R7 | The O5 race test is timing-sensitive under load | passes alone (90/90) |
