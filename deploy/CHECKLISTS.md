@@ -22,8 +22,8 @@ because earlier approvals do not carry over.
 
 | ☐ | Step | Check |
 |---|---|---|
-| ☐ | **GATE G5.** VM hardening, then PostgreSQL 19, Node 22 and Caddy (runbook section 7, step 1). Add swap (HOSTING section 3). | `psql --version` shows 19.x stable; `node --version` shows 22.x |
-| ☐ | **Linux rehearsal with systemd on this VM** (runbook section 8) | Every line PASS, including S5 and B6. Delete the rehearsal cluster afterwards. |
+| ☐ | **Linux rehearsal with systemd on a separate, disposable VM** of the same size and image, hardened first (runbook sections 7 and 8; HOSTING section 3). **Never on the production VM:** it removes the SSH hardening and leaves rehearsal users, units and a cluster behind. | Every line PASS, including S5 and B6. Then detach the public IP and delete that VM. The IP and DNS name are kept. |
+| ☐ | **GATE G5.** On a **fresh** production VM: hardening, then PostgreSQL 19, Node 22 and Caddy (runbook section 7, step 1). Add swap (HOSTING section 3). | `psql --version` shows 19.x stable; `node --version` shows 22.x; `sshd -T` shows `permitrootlogin no` and `passwordauthentication no` |
 | ☐ | **GATE G1.** Steps 2–5: database, `hrdb_app`, empty schema (backup restore), `hrdb_login` | NOTICE `hrdb_login created` |
 | ☐ | Step 5a: `sha256sum -c db/CHECKSUMS.sha256` | 26/26 OK. Any mismatch stops everything. |
 | ☐ | Step 6: 0007 → 0013, one file at a time | Each file prints its post-check NOTICE. On an error, **stop**. |

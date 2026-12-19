@@ -60,7 +60,7 @@ which is unchanged. The checklists for release day are in `deploy/CHECKLISTS.md`
 |---|---|
 | Image | Ubuntu Server **24.04 LTS**, x64 (the rehearsed OS and architecture) |
 | Size | **B2ats v2** (2 vCPU, 1 GiB) or **B1s** (1 vCPU, 1 GiB). Add a 2 GiB swap file (below). 1,500 contacts and about 92 users need little memory. |
-| Region | The nearest one that the student subscription allows, for example Central India or South India |
+| Region | The nearest one that the student subscription allows. Azure for Students has a region policy (`sys.regionrestriction`, in Policy → Assignments): check its list before creating anything. On the HRDB subscription it allows only Korea Central, Japan East, Indonesia Central, East Asia and **India South Central**. It refuses Central India and South India (`RequestDisallowedByAzure`). HRDB uses **India South Central** (`indiasouthcentral`). |
 | Authentication | SSH public key only, user `hrdbadmin` (no password) |
 | Disk | The default managed OS disk, 30–64 GB |
 | Public IP | **Standard, static**. Set a **DNS name label**: the site becomes `https://<label>.<region>.cloudapp.azure.com`, so **no domain purchase is needed**. Caddy gets a Let's Encrypt certificate for that name. |
@@ -77,9 +77,13 @@ echo '/swapfile none swap sw 0 0' >> /etc/fstab
 
 **Then follow `deploy/README.md`:**
 
-1. Section 7 (hardening). Section 8 (the Linux rehearsal, **with systemd**, before the first real write).
-2. Section 3, steps 1–15. Every GATE still needs your explicit approval.
-3. Wherever the runbook says `<domain>`, use the `cloudapp.azure.com` name.
+1. Section 8, the Linux rehearsal **with systemd**, on a **separate, disposable VM** of the same size and image,
+   hardened with section 7 first. Never run it on the production VM: it removes the SSH hardening and leaves
+   rehearsal users, units and a cluster behind. Before deleting the rehearsal VM, detach the public IP from its NIC,
+   so the IP and its DNS name are kept for the production VM.
+2. Section 7 (hardening) on the fresh production VM.
+3. Section 3, steps 1–15. Every GATE still needs your explicit approval.
+4. Wherever the runbook says `<domain>`, use the `cloudapp.azure.com` name.
 
 **Google OAuth.** In the svce.ac.in Google Cloud project:
 

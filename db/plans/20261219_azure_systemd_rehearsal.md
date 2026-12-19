@@ -141,7 +141,11 @@ IMDS `reprovisiondata` endpoint during first boot.
   **This is why the rehearsal VM must never become the production server.** Production gets a fresh VM, where
   section 7 is applied and not undone.
 
-## 7. Documentation findings (not changed here)
+## 7. Documentation findings
+
+*Both were fixed in the next commit:*
+- `deploy/HOSTING.md`: the region row, and the order "rehearse on a separate VM, then build production fresh";
+- `deploy/CHECKLISTS.md` B: the rehearsal row, moved ahead of G5.
 
 - **`deploy/HOSTING.md`** recommends Central India or South India. Azure for Students refuses both
   (`RequestDisallowedByAzure`). The working region is India South Central.
