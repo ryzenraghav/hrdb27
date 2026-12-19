@@ -168,7 +168,7 @@ check S1 "backend built and installed with production dependencies only; fronten
 check S2 "the frontend bundle holds no secret-looking values (only the public client id)" \
   "$(ok "$( ! grep -rqE 'PGPASSWORD|postgresql://|BEGIN (RSA|EC|OPENSSH) PRIVATE|hrdb_app:' /srv/hrdb/frontend && echo y)")"
 sed -e "s/^hrdb.example.org {/$SITE {\n\ttls internal/" "$REPO/deploy/Caddyfile" > /etc/caddy/Caddyfile
-caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >"$LOG/caddy-validate.log" 2>&1
+runuser -u caddy -- caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile >"$LOG/caddy-validate.log" 2>&1
 check S3 "deploy/Caddyfile validates (site $SITE, internal CA)" "$(ok "$( [ $? -eq 0 ] && echo y)")"
 APPLOG=$LOG/backend.log
 start_backend() {
@@ -210,7 +210,7 @@ check H4 "an API call without a session: 401 with Cache-Control: no-store" "$(ok
 H=$(C -D - -o /dev/null -X POST -H "origin: https://evil.example.org" "https://$SITE/auth/logout" | tr -d '\r')
 check H5 "a state-changing request from another origin: 403" "$(ok "$(echo "$H" | grep -q '^HTTP/[0-9.]* 403' && echo y)")"
 H=$(C -D - -o "$LOG/signin.json" -X POST -H "origin: https://$SITE" -H 'content-type: application/json' --data '{"credential":"x"}' "https://$SITE/auth/google" | tr -d '\r')
-check H6 "sign-in is configured behind the proxy (a bad token is refused as such, not 5xx)" "$(ok "$( ! echo "$H" | grep -q '^HTTP/[0-9.]* 5' && ! grep -q auth_not_configured "$LOG/signin.json" && echo y)")"
+check H6 "sign-in is configured behind the proxy (a bad token is refused as such, not 5xx)" "$(ok "$(echo "$H" | grep -q '^HTTP/[0-9.]* 4' && ! grep -q auth_not_configured "$LOG/signin.json" && echo y)")"
 check H7 "/health and /health/ready are not public (404 through Caddy)" \
   "$(ok "$( [ "$(C -s -o /dev/null -w '%{http_code}' "https://$SITE/health")" = 404 ] && [ "$(C -s -o /dev/null -w '%{http_code}' "https://$SITE/health/ready")" = 404 ] && echo y)")"
 check H8 "http:// redirects to https://" "$(ok "$(C -s -o /dev/null -w '%{http_code} %{redirect_url}' "http://$SITE/" | grep -qE '^30[18] https://' && echo y)")"
