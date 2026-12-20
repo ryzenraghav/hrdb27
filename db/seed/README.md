@@ -249,3 +249,30 @@ It then:
 - stops the cluster and deletes its data and the synthetic inputs (`KEEP=1` keeps them).
 
 It exits 0 only if every check passes.
+
+## Two-admin seed: local testing only
+
+`run_admin_seed.py` with `seed_admins_only.psql` loads **only the two admins** into an empty copy of `hrdb27` used for local testing. **Never use it on production.** Production uses the full seed above, which is unchanged.
+
+```bash
+python -I db/seed/run_admin_seed.py check   --users C:/Users/Raghav/hrdb-seed/users.csv
+python -I db/seed/run_admin_seed.py dry-run --users C:/Users/Raghav/hrdb-seed/users.csv --host localhost --port 5433 --dbname hrdb27
+python -I db/seed/run_admin_seed.py live    --users C:/Users/Raghav/hrdb-seed/users.csv --host localhost --port 5433 --dbname hrdb27 \
+  --confirm-target hrdb27@5433 --confirm-sysid <id> --users-sha256 <hex from the dry run>
+```
+
+**Input:** the users CSV only, header `email,name,role,team`, with exactly 2 rows. Both rows must have role `admin`, a name, an `@svce.ac.in` email that differs from the other row's, and an empty team. The email, name and character rules are the full seed's. A third row, an ED or member row, a duplicate, a missing name or a team is refused.
+
+**Kept from the full seed:**
+- The runner reuses `run_seed.py`'s structural check, SHA-256 binding, private copy and cleaned environment, loading it from the file without changing it.
+- The script runs only as the temporary `hrdb_seed` role, provisioned and removed with the same `provision_seed_role.sql` and `remove_seed_role.sql`.
+- It works on an empty database only, in one transaction, and a dry run comes first.
+- A live run must confirm the database, port and system identifier.
+- Errors never print an email or a name.
+
+**Added for this mode:**
+- **Local-target marker.** The script refuses unless the database carries the setting `hrdb.admin_seed_target = '<database>@<port>:<system id>'` for this exact server, set with `ALTER DATABASE … SET`. A session `SET`, `PGOPTIONS` or `ALTER ROLE` does not count. Production is never marked. Remove the marker after use with `ALTER DATABASE … RESET hrdb.admin_seed_target`.
+- **Production port.** Both the runner and the script refuse port 5432, the pilot VM's port.
+- **Invariant and audit required.** The script refuses unless the 0007 two-active-admins triggers and the 0009 users audit trigger are present and enabled. The commit is therefore still checked by 0007 and recorded in `audit_log` as `db:hrdb_seed`.
+
+**Test:** `bash tests/db/seed/run_admin_seed_test.sh` runs on a throwaway cluster (default port 5495) at release level 0013, with synthetic inputs. It never uses ports 5432, 5433 or 5491.
