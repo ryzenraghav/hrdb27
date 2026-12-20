@@ -100,8 +100,15 @@ check S1 "0005-0013 applied from the files pinned in db/CHECKSUMS.sha256${BAD:+;
 [ -z "$BAD" ] || die "a migration file is not the pinned version"
 check S2 "throwaway starts empty (users, teams, audit_log): $(su_ro -c 'SELECT (SELECT count(*) FROM users)::text || (SELECT count(*) FROM teams) || (SELECT count(*) FROM audit_log)')" \
   "$( { [ "$(su_ro -c 'SELECT (SELECT count(*) FROM users)::text || (SELECT count(*) FROM teams) || (SELECT count(*) FROM audit_log)')" = 000 ]; } && echo 0 || echo 1)"
-check S3 "the production seed files are unchanged from Git HEAD (run_seed.py, seed_initial_users.psql, provision/remove/recover)" \
-  "$( { git diff --quiet HEAD -- db/seed/run_seed.py db/seed/seed_initial_users.psql db/seed/provision_seed_role.sql db/seed/remove_seed_role.sql db/seed/recover_initial_seed.sql; } && echo 0 || echo 1)"
+# S3 (revised 2026-12-20): the production seed files, and this mode's own two scripts, must be exactly the
+# reviewed versions pinned in db/seed/CHECKSUMS.sha256. It no longer compares with Git HEAD, which a reviewed
+# change to the production seed legitimately differs from until it is committed. Any byte that differs from
+# its pin still fails, as does a file that is missing from the pin list.
+SEED_PINNED="db/seed/run_seed.py db/seed/seed_initial_users.psql db/seed/provision_seed_role.sql db/seed/remove_seed_role.sql
+db/seed/recover_initial_seed.sql db/seed/run_admin_seed.py db/seed/seed_admins_only.psql"
+MISSING=""; for f in $SEED_PINNED; do grep -q " \*$f\$" db/seed/CHECKSUMS.sha256 || MISSING="$MISSING $f"; done
+check S3 "the production seed files (run_seed.py, seed_initial_users.psql, provision/remove/recover) and this mode's scripts match their reviewed SHA-256 in db/seed/CHECKSUMS.sha256${MISSING:+; not pinned:$MISSING}" \
+  "$( { [ -z "$MISSING" ] && sha256sum -c --quiet db/seed/CHECKSUMS.sha256 >/dev/null 2>&1; } && echo 0 || echo 1)"
 python -I "$REPO/tests/db/seed/make_admin_seed_inputs.py" "$IN" || die "could not generate synthetic inputs"
 OUT=$(pg -U postgres -d "$DB" -v confirm_target="$TARGET" -v confirm_sysid="$SYSID" -f "$REPO/db/seed/provision_seed_role.sql" 2>&1); RC=$?
 check S4 "the unchanged provision_seed_role.sql creates hrdb_seed" "$( { [ $RC -eq 0 ] && echo "$OUT" | grep -q 'SEEDROLE|CREATED'; } && echo 0 || echo 1)"

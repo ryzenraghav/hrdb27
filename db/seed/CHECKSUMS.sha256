@@ -1,0 +1,14 @@
+# SHA-256 of the reviewed seed scripts that can write users (production full seed, its role and recovery scripts,
+# the production admin bootstrap, and the local-testing two-admin mode). Format: GNU sha256sum binary mode.
+# Verify from the repository root:  sha256sum -c db/seed/CHECKSUMS.sha256
+# Any change to one of these files must update its line in the same reviewed change (db/seed/README.md).
+# Pinned 2026-12-20 with the production admin bootstrap. The 2026-12-12 table in db/plans/20261212_initial_user_seed.md is history.
+9e84184e1888913efcbab98c5db00817899d41135b4278480c8f097565f85751 *db/seed/run_seed.py
+173a7f60bae916b4a2924f6cc16ce4365ea43761ec9d872bee60d4c25fabc444 *db/seed/seed_initial_users.psql
+265ac68f6303f7389574732b47af58d13ef1558e3060a6a2f195e8b7b03e45b8 *db/seed/provision_seed_role.sql
+2fee6841f6deb821d407ce1b02078397304328fd1175bbc6ca7ff7acd25bae07 *db/seed/remove_seed_role.sql
+d04a0de344777f8b218f23d6b5e4521cad7ece27daa5434758d64c6a681b9e90 *db/seed/recover_initial_seed.sql
+a3f425e0f77e69c030317da8bfe8f438bc856a887e0409e04d44219fb21c07f1 *db/seed/bootstrap_admins.psql
+524af8739158fce22f4e16b34f19d4d8eb265e7719ad1e8106da894f20e2694e *db/seed/run_bootstrap_admins.py
+ed17898ad684bbccbeeb0ebd5b1bef45c7762ecf8406b4624c05aa13661fcaf6 *db/seed/run_admin_seed.py
+faf85d963bac8ba19a99af572e9ba10d1616d8f10c120c1ea17b3097a50a06a8 *db/seed/seed_admins_only.psql

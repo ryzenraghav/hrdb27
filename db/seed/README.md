@@ -276,3 +276,79 @@ python -I db/seed/run_admin_seed.py live    --users C:/Users/Raghav/hrdb-seed/us
 - **Invariant and audit required.** The script refuses unless the 0007 two-active-admins triggers and the 0009 users audit trigger are present and enabled. The commit is therefore still checked by 0007 and recorded in `audit_log` as `db:hrdb_seed`.
 
 **Test:** `bash tests/db/seed/run_admin_seed_test.sh` runs on a throwaway cluster (default port 5495) at release level 0013, with synthetic inputs. It never uses ports 5432, 5433 or 5491.
+
+## Production admin bootstrap, then the full roster
+
+Added 2026-12-20. It lets the two approved admins sign in on production before the other 90 users exist. It is separate from the local-testing two-admin seed above: it shares no code with it, needs no marker, and does refuse a different admin pair.
+
+**1. Bootstrap** (`run_bootstrap_admins.py` + `bootstrap_admins.psql`) adds exactly the two approved admins to an **empty** `hrdb27`.
+
+```bash
+python -I db/seed/run_bootstrap_admins.py pin   < approved-emails.txt     # two lines; prints the pin
+python -I db/seed/run_bootstrap_admins.py check --users admins.csv
+python -I db/seed/run_bootstrap_admins.py dry-run --users admins.csv --host 127.0.0.1 --port <port> --dbname hrdb27 \
+  --approved-admins-sha256 <pin>
+python -I db/seed/run_bootstrap_admins.py live    --users admins.csv --host 127.0.0.1 --port <port> --dbname hrdb27 \
+  --approved-admins-sha256 <pin> --users-sha256 <hex from the dry run> --confirm-target hrdb27@<port> --confirm-sysid <id>
+```
+
+- **Input:** the users CSV with exactly 2 rows, both `admin`, a name, an empty team; the full seed's email and name rules.
+- **The pin** is the SHA-256 of the two approved emails, lowercased, trimmed, sorted bytewise and joined by one newline.
+  - **It is an identity-pair consistency check. It is not a secret, a password, or an authentication or authorisation mechanism**: anyone who knows the two emails can compute it.
+  - It only ties a run to the pair recorded in the owner's approval, so a file naming any other pair is refused, as is a missing or mismatched pin.
+  - Who may write is decided elsewhere: by the superuser-provisioned seed role, the server's SCRAM sign-in, and the database, port and system identifier confirmation.
+  - The `pin` mode reads the emails from stdin, so they never appear on a command line.
+  - Keep the pin outside Git only because it is derived from two email addresses (personal data), not because it protects anything.
+- **Kept from the full seed:** structural prevalidation, SHA-256 binding, a private copy of the file, the temporary `hrdb_seed` role, one transaction, dry run first, target and system identifier confirmation, no email or name in any message.
+- **Added:**
+  - The runners refuse a connection string, URI or host list in `--host` or `--dbname`. psql also runs without `PGHOSTADDR`, `PGSERVICEFILE` or `PGSYSCONFDIR`, in addition to the variables the full seed already removed. The database script still confirms the server it actually reached.
+  - It refuses unless triggers fire (`session_replication_role = origin`).
+  - It refuses unless the 0007–0013 safeguards are present and enabled: the two-active-admins invariant, users and teams audit, admin actor guard, admins own no contacts, deactivation handover. It also refuses if any trigger on `users` or `teams` is disabled. It checks this again after it locks `users` and `teams`, and a trigger cannot be disabled while that lock is held.
+- **Repeat:** a database that already holds exactly the approved pair and nothing else is refused as `ALREADY BOOTSTRAPPED`, with nothing written. Any other non-empty database is refused.
+- **Audit rows:** `hrdb_seed` cannot read `audit_log`, so the script does not re-read the audit rows. They are guaranteed by the required, firing `trg_users_audit`, and the owner checks them afterwards, read-only: 2 `user.created` rows by `db:hrdb_seed`.
+
+**2. The full roster later** is `run_seed.py` with `--after-bootstrap --approved-admins-sha256 <pin>`, on both `dry-run` and `live`.
+
+The seed role is removed after the bootstrap. Provision it again for this step with `provision_seed_role.sql -v after_bootstrap=yes`. Default provisioning refuses once `users` has rows. With `after_bootstrap=yes` it accepts only the bootstrapped state: no teams, and exactly 2 users, both active admins without a team. Its privilege post-check is unchanged. The input is the same full 92-user roster and team list as before, and every rule of the full seed still applies.
+
+- **Required state:** exactly 0 teams and exactly 2 users. Both must be active admins without a team, equal (email and name) to the file's two admin rows, and the approved pair.
+- **What a live run does:** it inserts only the 6 EDs, 6 teams and 84 members. At the end the two admin rows must be byte-for-byte unchanged; their Google link, timestamps and sessions from signing in are kept.
+- **Safeguards:** the same trigger checks as the bootstrap apply.
+- **Without `--after-bootstrap`:** nothing changes, and an empty database is required. `--approved-admins-sha256` alone is refused.
+
+**Recovery:**
+- **A failed run:** both steps run in one transaction, so a failure leaves nothing behind.
+- **A wrong bootstrap that committed, before anyone signed in:** remove the role, stop the backend, then run `recover_initial_seed.sql` in check mode and then `mode=delete`. This empties `users`; provision again and re-run the bootstrap.
+- **After any sign-in:** `recover_initial_seed.sql` refuses (Google identity linked, sessions exist). Restore the backup taken just before the step, with the backend stopped:
+
+  ```
+  pg_restore --clean --if-exists --single-transaction --exit-on-error
+  ```
+
+  The test rehearses each of these paths.
+
+**Test:** `bash tests/db/seed/run_bootstrap_test.sh` runs on a throwaway cluster (default port 5494) at release level 0013, with synthetic inputs. It covers:
+- the pinned checksums (`db/seed/CHECKSUMS.sha256`) and the pin mode;
+- what `hrdb_seed` cannot do: create objects, read the audit log or `hrdb_auth`, extend its validity, stop triggers, change roles, write `is_active` or `google_sub`, delete, or grant itself more;
+- runner refusals of connection strings, and the stripped environment;
+- refusals: wrong role, no runner, no pin, wrong target or system identifier, triggers not firing, any disabled trigger;
+- invalid identities;
+- rollback after the inserts (an injected failure);
+- the bootstrap, its repeat, and the invariant;
+- the production role lifecycle (removed after the bootstrap, provisioned with `after_bootstrap=yes` for the roster);
+- recovery before sign-in;
+- both admins signing in, then the post-sign-in refusal of recovery;
+- continuation refusals, then the continuation's dry run, rollback, live run and repeat;
+- `verify_release.sql` with `expect_seed=on`;
+- one creation audit row per user and per team;
+- sessions kept exactly;
+- restoring the pre-continuation backup;
+- no personal data in output or the server log.
+
+## Pinned seed files
+
+`db/seed/CHECKSUMS.sha256` pins the reviewed bytes of every seed script that can write users: the full seed, its role scripts, the recovery script, and the bootstrap. Verify with `sha256sum -c db/seed/CHECKSUMS.sha256` from the repository root. `.gitattributes` keeps these files byte-exact.
+
+Any change to one of these files must update its line in the same reviewed change. The tests (`run_admin_seed_test.sh` S3, `run_bootstrap_test.sh` S0) fail on any file that does not match its pin.
+
+The table in `db/plans/20261212_initial_user_seed.md` records the values reviewed on 2026-12-12, and is kept as history.

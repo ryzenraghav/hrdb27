@@ -1,0 +1,381 @@
+-- HRDB PRODUCTION ADMIN BOOTSTRAP: inserts the two approved admins, and nothing else, into an empty
+-- hrdb27 at release level 0013, so that they can sign in and be tested before the rest of the roster
+-- exists. The 90 other users (6 EDs, 84 members) and the 6 teams follow later with the full seed in
+-- its after-bootstrap mode (seed_initial_users.psql, run_seed.py --after-bootstrap), which keeps
+-- these two admins unchanged.
+--
+-- This is NOT the local-testing two-admin mode (seed_admins_only.psql): it shares no code or marker
+-- with it, needs no local-testing marker, and pins the admins to the approved pair.
+--
+-- ALWAYS run it through db/seed/run_bootstrap_admins.py, never directly. The runner reuses
+-- run_seed.py's structural prevalidation (strict UTF-8, line endings, 4 fields, strict CSV quoting,
+-- header), binds a live run to the SHA-256 of the file that passed the dry run, and gives psql a
+-- private copy of exactly those bytes.
+--
+-- What it does, in ONE transaction:
+--   1. Refuses unless:
+--      - it runs as the temporary seed role hrdb_seed (provision_seed_role.sql: not a superuser,
+--        BYPASSRLS so it sees every row) and the runner's prevalidation variables are present;
+--      - approved_admins_sha256 is given: the SHA-256 of the two approved admin emails (lowercased,
+--        trimmed, sorted bytewise, joined by one newline, no final newline), as recorded with the
+--        owner's written approval. It is an identity-pair CONSISTENCY CHECK, not a secret and not an
+--        authentication or authorisation mechanism: anyone who knows the two emails can compute it.
+--        It only ties the run to the pair the owner approved, so a file naming any other pair is
+--        refused. Access control is the superuser-provisioned seed role, the server's SCRAM sign-in
+--        and the target confirmation. It is kept out of Git only because it is derived from two
+--        email addresses (personal data);
+--      - triggers fire (session_replication_role = origin) and the safeguards are in place and
+--        enabled: 0007 (exactly two active admins, three constraint triggers), 0009 (users and teams
+--        audit), 0010 (admin actor guard), 0011 (admins own no contacts, verified sessions), 0013
+--        (deactivation needs a handover); and no trigger on users or teams is disabled;
+--      - a live run confirms this exact database, port AND system identifier.
+--   2. Locks users and teams against concurrent writes. A database that already holds exactly the
+--      approved admins and nothing else is reported as ALREADY BOOTSTRAPPED and refused; any other
+--      non-empty database is refused. Either way nothing is written.
+--   3. Loads the users CSV and checks every rule with its row number: exactly 2 rows, both role
+--      admin, team empty, name required, the full seed's email and name rules, no duplicates, and
+--      the two emails are exactly the approved pair. Errors never print an email or a name.
+--   4. Dry run (the default): reports and rolls back.
+--   5. Live run (dry_run=false): inserts the two admins (trg_users_audit records each), re-checks the
+--      whole result and commits. 0007 checks exactly two active admins again at COMMIT.
+
+\set ON_ERROR_STOP on
+\set QUIET on
+\set VERBOSITY terse
+\set SHOW_CONTEXT never
+\pset pager off
+\pset format unaligned
+\pset tuples_only on
+\pset footer off
+
+\if :{?users_file}
+\else
+  \set users_file ''
+\endif
+\if :{?dry_run}
+\else
+  \set dry_run true
+\endif
+\if :{?confirm_target}
+\else
+  \set confirm_target ''
+\endif
+\if :{?confirm_sysid}
+\else
+  \set confirm_sysid ''
+\endif
+\if :{?prevalidated}
+\else
+  \set prevalidated ''
+\endif
+\if :{?users_sha256}
+\else
+  \set users_sha256 ''
+\endif
+\if :{?approved_admins_sha256}
+\else
+  \set approved_admins_sha256 ''
+\endif
+
+SET client_encoding = 'UTF8';
+SET client_min_messages = warning;
+
+-- ---- 1. Who and where (before anything is read or locked) -----------------------------------
+SELECT (:'users_file' <> '') AS boot_have_file,
+       (:'dry_run' IN ('true', 'false')) AS boot_dry_run_valid,
+       (:'dry_run' = 'false') AS boot_live,
+       (session_user = 'hrdb_seed' AND current_user = 'hrdb_seed') AS boot_is_seed_role,
+       (pg_catalog.current_setting('is_superuser') = 'off') AS boot_not_superuser,
+       coalesce((SELECT r.rolbypassrls FROM pg_catalog.pg_roles r WHERE r.rolname = current_user), false) AS boot_sees_all_rows,
+       (:'prevalidated' = 'yes' AND :'users_sha256' ~ '^[0-9a-f]{64}$') AS boot_prevalidated,
+       (:'approved_admins_sha256' ~ '^[0-9a-f]{64}$') AS boot_have_pin,
+       (pg_catalog.current_setting('session_replication_role') = 'origin') AS boot_triggers_fire,
+       (pg_catalog.to_regprocedure('public.enforce_two_active_admins()') IS NOT NULL
+        AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                   WHERE n.nspname = 'hrdb_auth' AND p.proname = 'begin_request')  -- catalog only: hrdb_seed has no USAGE on hrdb_auth
+        AND (SELECT count(*) FROM pg_catalog.pg_trigger t
+             WHERE t.tgrelid = pg_catalog.to_regclass('public.users') AND t.tgenabled = 'O'
+               AND t.tgname IN ('trg_users_two_active_admins_ins', 'trg_users_two_active_admins_upd',
+                                'trg_users_two_active_admins_del', 'trg_users_audit',
+                                'trg_users_admin_actor_ins', 'trg_users_admin_actor_upd',
+                                'trg_users_admin_owns_no_contacts', 'trg_users_deactivate_owns_no_contacts')) = 8
+        AND (SELECT count(*) FROM pg_catalog.pg_trigger t
+             WHERE t.tgrelid = pg_catalog.to_regclass('public.teams') AND t.tgname = 'trg_teams_audit' AND t.tgenabled = 'O') = 1
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
+                        WHERE t.tgrelid IN (pg_catalog.to_regclass('public.users'), pg_catalog.to_regclass('public.teams'))
+                          AND NOT t.tgisinternal AND t.tgenabled <> 'O')) AS boot_safeguards_on,
+       (pg_catalog.inet_server_port() IS NOT NULL
+        AND :'confirm_target' = pg_catalog.format('%s@%s', pg_catalog.current_database(), pg_catalog.inet_server_port())
+        AND :'confirm_sysid' = (SELECT s.system_identifier::text FROM pg_catalog.pg_control_system() s)) AS boot_target_confirmed,
+       pg_catalog.format('%s@%s', pg_catalog.current_database(),
+                         coalesce(pg_catalog.inet_server_port()::text, 'local-socket')) AS boot_target
+\gset
+
+\if :boot_have_file
+\else
+  DO $r$ BEGIN RAISE EXCEPTION 'BOOTSTRAP|REFUSED|give -v users_file=...'; END $r$;
+\endif
+\if :boot_dry_run_valid
+\else
+  DO $r$ BEGIN RAISE EXCEPTION 'BOOTSTRAP|REFUSED|dry_run must be exactly true or false'; END $r$;
+\endif
+\if :boot_is_seed_role
+\else
+  DO $r$ BEGIN RAISE EXCEPTION 'BOOTSTRAP|REFUSED|connect as the temporary seed role hrdb_seed (not postgres, not hrdb_app, no SET ROLE)'; END $r$;
+\endif
+\if :boot_not_superuser
+\else
+  DO $r$ BEGIN RAISE EXCEPTION 'BOOTSTRAP|REFUSED|the seed role must not be a superuser'; END $r$;
+\endif
+\if :boot_sees_all_rows
+\else
+  DO $r$ BEGIN RAISE EXCEPTION 'BOOTSTRAP|REFUSED|the seed role needs BYPASSRLS; without it the empty-database check would see no rows'; END $r$;
+\endif
+\if :boot_prevalidated
+\else
+  DO $r$ BEGIN RAISE EXCEPTION 'BOOTSTRAP|REFUSED|run it through db/seed/run_bootstrap_admins.py (structural prevalidation and SHA-256 binding)'; END $r$;
+\endif
+\if :boot_have_pin
+\else
+  DO $r$ BEGIN RAISE EXCEPTION 'BOOTSTRAP|REFUSED|give approved_admins_sha256 from the written approval of the two admins'; END $r$;
+\endif
+\if :boot_triggers_fire
+\else
+  DO $r$ BEGIN RAISE EXCEPTION 'BOOTSTRAP|REFUSED|session_replication_role must be origin, or the invariant and audit triggers would not fire'; END $r$;
+\endif
+\if :boot_safeguards_on
+\else
+  DO $r$ BEGIN RAISE EXCEPTION 'BOOTSTRAP|REFUSED|the 0007-0013 safeguards are not all in place and enabled (admin invariant, audit, admin actor, ownership, deactivation triggers)'; END $r$;
+\endif
+\if :boot_live
+  \if :boot_target_confirmed
+  \else
+    DO $r$ BEGIN RAISE EXCEPTION 'BOOTSTRAP|REFUSED|a live run needs confirm_target=<database>@<port> and confirm_sysid=<system identifier> naming this exact server'; END $r$;
+  \endif
+  \echo 'BOOTSTRAP|MODE|LIVE on' :boot_target
+\else
+  \echo 'BOOTSTRAP|MODE|DRY RUN on' :boot_target '(nothing will be written)'
+\endif
+\echo 'BOOTSTRAP|INPUTS|users sha256' :users_sha256 '| approved admins sha256' :approved_admins_sha256
+
+BEGIN;
+SET LOCAL lock_timeout = '10s';
+SET LOCAL statement_timeout = '60s';
+SET LOCAL search_path = pg_catalog, public, pg_temp;
+
+-- ---- 2. Lock; refuse a repeat and any other non-empty database -----------------------------
+LOCK TABLE public.users, public.teams IN SHARE ROW EXCLUSIVE MODE;
+
+-- Step 1's trigger check ran before the lock. ALTER TABLE ... DISABLE TRIGGER needs a lock that
+-- conflicts with ours, so re-checking now holds until COMMIT.
+SELECT (pg_catalog.current_setting('session_replication_role') = 'origin'
+        AND (pg_catalog.to_regprocedure('public.enforce_two_active_admins()') IS NOT NULL
+        AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                   WHERE n.nspname = 'hrdb_auth' AND p.proname = 'begin_request')  -- catalog only: hrdb_seed has no USAGE on hrdb_auth
+        AND (SELECT count(*) FROM pg_catalog.pg_trigger t
+             WHERE t.tgrelid = pg_catalog.to_regclass('public.users') AND t.tgenabled = 'O'
+               AND t.tgname IN ('trg_users_two_active_admins_ins', 'trg_users_two_active_admins_upd',
+                                'trg_users_two_active_admins_del', 'trg_users_audit',
+                                'trg_users_admin_actor_ins', 'trg_users_admin_actor_upd',
+                                'trg_users_admin_owns_no_contacts', 'trg_users_deactivate_owns_no_contacts')) = 8
+        AND (SELECT count(*) FROM pg_catalog.pg_trigger t
+             WHERE t.tgrelid = pg_catalog.to_regclass('public.teams') AND t.tgname = 'trg_teams_audit' AND t.tgenabled = 'O') = 1
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
+                        WHERE t.tgrelid IN (pg_catalog.to_regclass('public.users'), pg_catalog.to_regclass('public.teams'))
+                          AND NOT t.tgisinternal AND t.tgenabled <> 'O'))) AS boot_safeguards_locked
+\gset
+\if :boot_safeguards_locked
+\else
+  DO $r$ BEGIN RAISE EXCEPTION 'BOOTSTRAP|REFUSED|a safeguard trigger changed before the lock was taken; nothing was written'; END $r$;
+\endif
+
+-- The fingerprint of a set of emails: sorted bytewise (COLLATE "C"), joined by one newline.
+CREATE FUNCTION pg_temp.boot_fingerprint(emails text[]) RETURNS text
+LANGUAGE sql IMMUTABLE
+RETURN pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+         (SELECT pg_catalog.string_agg(e, E'\n' ORDER BY e COLLATE "C") FROM pg_catalog.unnest(emails) AS e), 'UTF8')), 'hex');
+
+-- The pin, for the checks inside DO blocks (psql variables are not expanded there).
+CREATE TEMP TABLE boot_pin ON COMMIT DROP AS SELECT :'approved_admins_sha256'::text AS pin;
+
+SELECT coalesce((SELECT count(*) FROM public.users) = 2
+                AND (SELECT count(*) FROM public.teams) = 0
+                AND (SELECT count(*) FROM public.users WHERE role = 'admin' AND is_active AND team_id IS NULL) = 2
+                AND pg_temp.boot_fingerprint(ARRAY(SELECT email FROM public.users)) = :'approved_admins_sha256', false) AS boot_already_done,
+       (SELECT count(*) FROM public.users) AS boot_n_users,
+       (SELECT count(*) FROM public.teams) AS boot_n_teams
+\gset
+\if :boot_already_done
+  \echo 'BOOTSTRAP|ALREADY BOOTSTRAPPED|the database already holds exactly the two approved admins and nothing else; nothing was written'
+  DO $r$ BEGIN RAISE EXCEPTION 'BOOTSTRAP|REFUSED|already bootstrapped; a repeat run changes nothing'; END $r$;
+\endif
+
+CREATE TEMP TABLE boot_errors (line_no integer, message text NOT NULL) ON COMMIT DROP;
+
+INSERT INTO pg_temp.boot_errors (line_no, message)
+SELECT NULL, pg_catalog.format('database already has %s user(s) and %s team(s); the bootstrap only runs on an empty database', u, t)
+FROM (SELECT (SELECT count(*) FROM public.users) AS u, (SELECT count(*) FROM public.teams) AS t) c
+WHERE u > 0 OR t > 0;
+
+-- ---- 3. Helpers: identical to seed_initial_users.psql -------------------------------------
+CREATE FUNCTION pg_temp.seed_has_forbidden(v text) RETURNS boolean
+LANGUAGE sql IMMUTABLE
+RETURN v ~ '[\u0001-\u001F\u007F-\u009F­​-‏ -‮⁠-⁤⁦-⁩﻿]';
+
+-- Normalise a name: Unicode space characters (no-break, figure, narrow no-break, ideographic,
+-- ...) become a plain space; then trim and collapse runs of spaces. Locale independent.
+CREATE FUNCTION pg_temp.seed_clean(v text) RETURNS text
+LANGUAGE sql IMMUTABLE
+RETURN pg_catalog.regexp_replace(
+         pg_catalog.btrim(pg_catalog.regexp_replace(v, '[  -   　]', ' ', 'g'), ' '),
+         ' {2,}', ' ', 'g');
+
+-- ---- 4. Load the file ----------------------------------------------------------------------
+CREATE TEMP TABLE boot_raw_users (
+  line_no integer GENERATED ALWAYS AS IDENTITY, c1 text, c2 text, c3 text, c4 text
+) ON COMMIT DROP;
+
+\set boot_copy_users '\\copy pg_temp.boot_raw_users (c1, c2, c3, c4) FROM ' :'users_file' ' WITH (FORMAT csv, ENCODING ''UTF8'')'
+:boot_copy_users
+
+-- ---- 5. Normalise (as seed_initial_users.psql) ------------------------------------------
+CREATE TEMP TABLE boot_header ON COMMIT DROP AS
+SELECT h.pos::integer AS pos, pg_catalog.lower(pg_catalog.btrim(h.val)) AS col
+FROM pg_temp.boot_raw_users r,
+     unnest(ARRAY[pg_catalog.regexp_replace(r.c1, '^﻿', ''), r.c2, r.c3, r.c4]) WITH ORDINALITY AS h(val, pos)
+WHERE r.line_no = 1;
+
+SELECT ((SELECT count(*) FROM pg_temp.boot_raw_users) > 0
+        AND (SELECT count(DISTINCT col) FROM pg_temp.boot_header WHERE col IN ('email', 'name', 'role', 'team')) = 4)
+       AS boot_header_ok
+\gset
+
+\if :boot_header_ok
+  CREATE TEMP TABLE boot_users ON COMMIT DROP AS
+  SELECT r.line_no,
+         pg_catalog.lower(pg_catalog.btrim(v[(SELECT pos FROM pg_temp.boot_header WHERE col = 'email')])) AS email,
+         v[(SELECT pos FROM pg_temp.boot_header WHERE col = 'name')] AS name_raw,
+         pg_temp.seed_clean(v[(SELECT pos FROM pg_temp.boot_header WHERE col = 'name')]) AS name,
+         pg_catalog.lower(pg_catalog.btrim(v[(SELECT pos FROM pg_temp.boot_header WHERE col = 'role')])) AS role,
+         v[(SELECT pos FROM pg_temp.boot_header WHERE col = 'team')] AS team_raw,
+         nullif(pg_temp.seed_clean(v[(SELECT pos FROM pg_temp.boot_header WHERE col = 'team')]), '') AS team_in
+  FROM pg_temp.boot_raw_users r, LATERAL (SELECT ARRAY[r.c1, r.c2, r.c3, r.c4] AS v) a
+  WHERE r.line_no > 1;
+\else
+  INSERT INTO pg_temp.boot_errors VALUES (1, 'header must be exactly: email, name, role, team (any order); the file is empty or the header is wrong');
+  CREATE TEMP TABLE boot_users (line_no integer, email text, name_raw text, name text, role text, team_raw text, team_in text) ON COMMIT DROP;
+\endif
+
+-- ---- 6. Validate (every rule, every row; errors never print an email or a name) ------------
+INSERT INTO pg_temp.boot_errors
+SELECT NULL, pg_catalog.format('the file must have exactly 2 users, both admins (found %s)', count(*))
+FROM pg_temp.boot_users HAVING count(*) <> 2 AND :'boot_header_ok'::boolean;
+
+-- Email: the same rules as seed_initial_users.psql.
+INSERT INTO pg_temp.boot_errors
+SELECT line_no, 'email is missing' FROM pg_temp.boot_users WHERE email IS NULL OR email = '';
+INSERT INTO pg_temp.boot_errors
+SELECT line_no, 'email must be one address of letters, digits and . _ % + - ending exactly in @svce.ac.in'
+FROM pg_temp.boot_users
+WHERE email <> '' AND (email !~ '^[a-z0-9._%+-]+@svce\.ac\.in$' OR pg_catalog.char_length(email) > 255);
+INSERT INTO pg_temp.boot_errors
+SELECT u.line_no, pg_catalog.format('email repeats row %s (emails are compared lowercased and trimmed)', f.first_line)
+FROM pg_temp.boot_users u
+JOIN (SELECT email, min(line_no) AS first_line FROM pg_temp.boot_users WHERE email <> '' GROUP BY email) f
+  ON f.email = u.email AND u.line_no > f.first_line;
+
+-- Name: required, the same rules as seed_initial_users.psql.
+INSERT INTO pg_temp.boot_errors
+SELECT line_no, 'name is missing' FROM pg_temp.boot_users WHERE name IS NULL OR name = '';
+INSERT INTO pg_temp.boot_errors
+SELECT line_no, 'name contains a control, zero-width or bidirectional character'
+FROM pg_temp.boot_users WHERE pg_temp.seed_has_forbidden(name_raw);
+INSERT INTO pg_temp.boot_errors
+SELECT line_no, pg_catalog.format('name longer than 150 characters (%s)', pg_catalog.char_length(name))
+FROM pg_temp.boot_users WHERE pg_catalog.char_length(name) > 150;
+
+-- Role: admin only.
+INSERT INTO pg_temp.boot_errors
+SELECT line_no, 'role must be admin (the bootstrap adds the two admins only; EDs and members come with the full seed)'
+FROM pg_temp.boot_users WHERE role IS DISTINCT FROM 'admin';
+
+-- Team: must be empty for an admin.
+INSERT INTO pg_temp.boot_errors
+SELECT line_no, 'team contains a control, zero-width or bidirectional character'
+FROM pg_temp.boot_users WHERE pg_temp.seed_has_forbidden(team_raw);
+INSERT INTO pg_temp.boot_errors
+SELECT line_no, 'an admin must have an empty team' FROM pg_temp.boot_users WHERE team_in IS NOT NULL;
+
+-- Identity: exactly the approved pair (checked only once the rows themselves are valid).
+INSERT INTO pg_temp.boot_errors
+SELECT NULL, 'the two admin emails are not the approved pair (approved_admins_sha256 differs)'
+WHERE NOT EXISTS (SELECT 1 FROM pg_temp.boot_errors)
+  AND pg_temp.boot_fingerprint(ARRAY(SELECT email FROM pg_temp.boot_users)) <> :'approved_admins_sha256';
+
+-- ---- 7. Report -------------------------------------------------------------------------------
+SELECT pg_catalog.format('BOOTSTRAP|ERROR|%s|%s', coalesce('row ' || line_no, 'file'), message)
+FROM pg_temp.boot_errors ORDER BY line_no NULLS FIRST, message;
+
+SELECT (count(*) = 0) AS boot_valid, count(*) AS boot_error_count FROM pg_temp.boot_errors \gset
+
+\if :boot_valid
+\else
+  \echo 'BOOTSTRAP|INVALID|' :boot_error_count 'error(s); nothing was written'
+  DO $r$ BEGIN RAISE EXCEPTION 'BOOTSTRAP|ABORTED|validation failed; the transaction is rolled back'; END $r$;
+\endif
+
+\echo 'BOOTSTRAP|ADMINS|the two admin emails are the approved pair'
+\if :boot_live
+\else
+  \echo 'BOOTSTRAP|DRY RUN|VALID|2 approved admins, no team; nothing was written'
+  ROLLBACK;
+  \quit
+\endif
+
+-- ---- 8. Live: insert the two admins -------------------------------------------------------
+-- id, is_active (true), created_at and google_sub (NULL) are left to their defaults: each admin
+-- links a Google identity on their own first sign-in. trg_users_audit records each insert
+-- (user.created, actor db:hrdb_seed).
+INSERT INTO public.users (name, email, role, team_id)
+SELECT name, email, 'admin'::public.user_role, NULL FROM pg_temp.boot_users ORDER BY line_no;
+
+-- ---- 9. Live: verify the whole result before committing -----------------------------------
+DO $post$
+DECLARE
+  n bigint;
+BEGIN
+  IF (SELECT count(*) FROM public.users) <> 2 OR (SELECT count(*) FROM public.teams) <> 0 THEN
+    RAISE EXCEPTION 'BOOTSTRAP|POST-CHECK FAILED|expected 2 users and 0 teams';
+  END IF;
+  SELECT count(*) INTO n FROM (
+    (SELECT bu.email, bu.name FROM pg_temp.boot_users bu
+     EXCEPT SELECT u.email, u.name FROM public.users u)
+    UNION ALL
+    (SELECT u.email, u.name FROM public.users u
+     EXCEPT SELECT bu.email, bu.name FROM pg_temp.boot_users bu)) d;
+  IF n <> 0 THEN
+    RAISE EXCEPTION 'BOOTSTRAP|POST-CHECK FAILED|% user row(s) differ from the file', n;
+  END IF;
+  IF (SELECT count(*) FROM public.users WHERE role = 'admin' AND is_active AND team_id IS NULL) <> 2 THEN
+    RAISE EXCEPTION 'BOOTSTRAP|POST-CHECK FAILED|expected exactly 2 active admins without a team';
+  END IF;
+  IF pg_temp.boot_fingerprint(ARRAY(SELECT email FROM public.users)) <> (SELECT pin FROM pg_temp.boot_pin) THEN
+    RAISE EXCEPTION 'BOOTSTRAP|POST-CHECK FAILED|the stored admins are not the approved pair';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.users WHERE google_sub IS NOT NULL) THEN
+    RAISE EXCEPTION 'BOOTSTRAP|POST-CHECK FAILED|a Google identity is linked';
+  END IF;
+  IF EXISTS (SELECT 1 FROM public.users
+             WHERE email <> pg_catalog.lower(pg_catalog.btrim(email)) OR email !~ '^[a-z0-9._%+-]+@svce\.ac\.in$') THEN
+    RAISE EXCEPTION 'BOOTSTRAP|POST-CHECK FAILED|an email is not normalised';
+  END IF;
+  -- The audit rows are not re-read here: hrdb_seed has no access to audit_log (it holds emails of
+  -- refused sign-ins). They are guaranteed instead by step 1 (trg_users_audit enabled, triggers
+  -- firing; the trigger writes the row or the insert fails) and checked afterwards, read-only, by
+  -- the owner (procedure: db/seed/README.md).
+END
+$post$;
+
+COMMIT;
+
+\echo 'BOOTSTRAP|COMMITTED|2 approved admins, no team; EDs, members and teams follow with run_seed.py --after-bootstrap'

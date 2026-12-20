@@ -25,6 +25,18 @@
 --
 -- Fixed expectations (Q-1, Q-17, Q-18 approved 2026-12-12): 6 teams; per team exactly 1 ED and 14
 -- members; exactly 2 admins with no team; 92 users in total.
+--
+-- After-bootstrap mode (after_bootstrap=yes, run_seed.py --after-bootstrap; added 2026-12-20). For a
+-- database where db/seed/bootstrap_admins.psql has already added the two approved admins. The file
+-- is still the full 92-user roster and every rule above still applies, but step 2 instead requires
+-- exactly the bootstrapped state: 0 teams and exactly 2 users, both active admins without a team,
+-- whose email and name equal the file's two admin rows and whose emails are the approved pair
+-- (approved_admins_sha256, as for the bootstrap: an identity-pair consistency check computed from the
+-- two emails, NOT a secret or an authentication mechanism). The live run then inserts only the 6 EDs, 6 teams
+-- and 84 members; the two admin rows must be byte-for-byte unchanged at the end (their Google link
+-- and sessions from signing in are kept); the enabled audit triggers record the 90 users and 6 teams.
+-- This mode also refuses unless triggers fire (session_replication_role = origin) and the 0007-0013
+-- safeguards are enabled. Without after_bootstrap=yes nothing changes: an empty database is required.
 
 \set ON_ERROR_STOP on
 \set QUIET on
@@ -68,6 +80,14 @@
 \else
   \set teams_sha256 ''
 \endif
+\if :{?after_bootstrap}
+\else
+  \set after_bootstrap no
+\endif
+\if :{?approved_admins_sha256}
+\else
+  \set approved_admins_sha256 ''
+\endif
 
 SET client_encoding = 'UTF8';
 SET client_min_messages = warning;
@@ -83,6 +103,24 @@ SELECT (:'users_file' <> '' AND :'teams_file' <> '') AS seed_have_files,
        (pg_catalog.inet_server_port() IS NOT NULL
         AND :'confirm_target' = pg_catalog.format('%s@%s', pg_catalog.current_database(), pg_catalog.inet_server_port())
         AND :'confirm_sysid' = (SELECT s.system_identifier::text FROM pg_catalog.pg_control_system() s)) AS seed_target_confirmed,
+       (:'after_bootstrap' IN ('yes', 'no')) AS seed_after_bootstrap_valid,
+       (:'after_bootstrap' = 'yes') AS seed_after_bootstrap,
+       (:'approved_admins_sha256' ~ '^[0-9a-f]{64}$') AS seed_have_pin,
+       (pg_catalog.current_setting('session_replication_role') = 'origin') AS seed_triggers_fire,
+       (pg_catalog.to_regprocedure('public.enforce_two_active_admins()') IS NOT NULL
+        AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                   WHERE n.nspname = 'hrdb_auth' AND p.proname = 'begin_request')  -- catalog only: hrdb_seed has no USAGE on hrdb_auth
+        AND (SELECT count(*) FROM pg_catalog.pg_trigger t
+             WHERE t.tgrelid = pg_catalog.to_regclass('public.users') AND t.tgenabled = 'O'
+               AND t.tgname IN ('trg_users_two_active_admins_ins', 'trg_users_two_active_admins_upd',
+                                'trg_users_two_active_admins_del', 'trg_users_audit',
+                                'trg_users_admin_actor_ins', 'trg_users_admin_actor_upd',
+                                'trg_users_admin_owns_no_contacts', 'trg_users_deactivate_owns_no_contacts')) = 8
+        AND (SELECT count(*) FROM pg_catalog.pg_trigger t
+             WHERE t.tgrelid = pg_catalog.to_regclass('public.teams') AND t.tgname = 'trg_teams_audit' AND t.tgenabled = 'O') = 1
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
+                        WHERE t.tgrelid IN (pg_catalog.to_regclass('public.users'), pg_catalog.to_regclass('public.teams'))
+                          AND NOT t.tgisinternal AND t.tgenabled <> 'O')) AS seed_safeguards_on,
        pg_catalog.format('%s@%s', pg_catalog.current_database(),
                          coalesce(pg_catalog.inet_server_port()::text, 'local-socket')) AS seed_target
 \gset
@@ -111,6 +149,24 @@ SELECT (:'users_file' <> '' AND :'teams_file' <> '') AS seed_have_files,
 \else
   DO $r$ BEGIN RAISE EXCEPTION 'SEED|REFUSED|run the seed through db/seed/run_seed.py (structural prevalidation and SHA-256 binding)'; END $r$;
 \endif
+\if :seed_after_bootstrap_valid
+\else
+  DO $r$ BEGIN RAISE EXCEPTION 'SEED|REFUSED|after_bootstrap must be exactly yes or no'; END $r$;
+\endif
+\if :seed_after_bootstrap
+  \if :seed_have_pin
+  \else
+    DO $r$ BEGIN RAISE EXCEPTION 'SEED|REFUSED|after_bootstrap needs approved_admins_sha256 from the written approval of the two admins'; END $r$;
+  \endif
+  \if :seed_triggers_fire
+  \else
+    DO $r$ BEGIN RAISE EXCEPTION 'SEED|REFUSED|session_replication_role must be origin, or the invariant and audit triggers would not fire'; END $r$;
+  \endif
+  \if :seed_safeguards_on
+  \else
+    DO $r$ BEGIN RAISE EXCEPTION 'SEED|REFUSED|the 0007-0013 safeguards are not all in place and enabled (admin invariant, audit, admin actor, ownership, deactivation triggers)'; END $r$;
+  \endif
+\endif
 \if :seed_live
   \if :seed_target_confirmed
   \else
@@ -121,6 +177,9 @@ SELECT (:'users_file' <> '' AND :'teams_file' <> '') AS seed_have_files,
   \echo 'SEED|MODE|DRY RUN on' :seed_target '(nothing will be written)'
 \endif
 \echo 'SEED|INPUTS|users sha256' :users_sha256 '| teams sha256' :teams_sha256
+\if :seed_after_bootstrap
+  \echo 'SEED|MODE|AFTER BOOTSTRAP: the two bootstrapped admins are kept; EDs, teams and members are added'
+\endif
 
 BEGIN;
 SET LOCAL lock_timeout = '10s';
@@ -137,10 +196,43 @@ LOCK TABLE public.users, public.teams IN SHARE ROW EXCLUSIVE MODE;
 
 CREATE TEMP TABLE seed_errors (line_no integer, message text NOT NULL) ON COMMIT DROP;
 
+-- Every user row that exists before the seed, whole (empty unless after_bootstrap=yes, or the seed
+-- refuses): after-bootstrap mode checks the two admins against it, and at the end that their rows
+-- are unchanged.
+CREATE TEMP TABLE seed_existing ON COMMIT DROP AS SELECT u.id, pg_catalog.to_jsonb(u) AS row_data FROM public.users u;
+
+-- After bootstrap: step 1's trigger check ran before the lock; re-check it now that no
+-- ALTER TABLE ... DISABLE TRIGGER can run until COMMIT.
+\if :seed_after_bootstrap
+SELECT (pg_catalog.current_setting('session_replication_role') = 'origin'
+        AND (pg_catalog.to_regprocedure('public.enforce_two_active_admins()') IS NOT NULL
+        AND EXISTS (SELECT 1 FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                   WHERE n.nspname = 'hrdb_auth' AND p.proname = 'begin_request')  -- catalog only: hrdb_seed has no USAGE on hrdb_auth
+        AND (SELECT count(*) FROM pg_catalog.pg_trigger t
+             WHERE t.tgrelid = pg_catalog.to_regclass('public.users') AND t.tgenabled = 'O'
+               AND t.tgname IN ('trg_users_two_active_admins_ins', 'trg_users_two_active_admins_upd',
+                                'trg_users_two_active_admins_del', 'trg_users_audit',
+                                'trg_users_admin_actor_ins', 'trg_users_admin_actor_upd',
+                                'trg_users_admin_owns_no_contacts', 'trg_users_deactivate_owns_no_contacts')) = 8
+        AND (SELECT count(*) FROM pg_catalog.pg_trigger t
+             WHERE t.tgrelid = pg_catalog.to_regclass('public.teams') AND t.tgname = 'trg_teams_audit' AND t.tgenabled = 'O') = 1
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_trigger t
+                        WHERE t.tgrelid IN (pg_catalog.to_regclass('public.users'), pg_catalog.to_regclass('public.teams'))
+                          AND NOT t.tgisinternal AND t.tgenabled <> 'O'))) AS seed_safeguards_locked
+\gset
+\if :seed_safeguards_locked
+\else
+  DO $r$ BEGIN RAISE EXCEPTION 'SEED|REFUSED|a safeguard trigger changed before the lock was taken; nothing was written'; END $r$;
+\endif
+\endif
+
+\if :seed_after_bootstrap
+\else
 INSERT INTO pg_temp.seed_errors (line_no, message)
 SELECT NULL, pg_catalog.format('database already has %s user(s) and %s team(s); the initial seed only runs on an empty database', u, t)
 FROM (SELECT (SELECT count(*) FROM public.users) AS u, (SELECT count(*) FROM public.teams) AS t) c
 WHERE u > 0 OR t > 0;
+\endif
 
 -- ---- 3. Helpers (temporary, this session only) ---------------------------------------------
 -- Characters refused in names and team names: C0/C1 controls (tab, CR and LF included), soft
@@ -298,6 +390,36 @@ FROM pg_temp.seed_teams t
 WHERE t.name <> '' AND :'seed_header_ok'::boolean
   AND (SELECT count(*) FROM pg_temp.seed_users u WHERE u.role = 'member' AND u.team = t.name) <> 14;
 
+-- After-bootstrap mode: the database must hold exactly the two bootstrapped admins, who must be the
+-- file's two admin rows and the approved pair. Errors print counts only, never an email or a name.
+\if :seed_after_bootstrap
+  CREATE FUNCTION pg_temp.seed_admins_pin(emails text[]) RETURNS text
+  LANGUAGE sql IMMUTABLE
+  RETURN pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+           (SELECT pg_catalog.string_agg(e, E'\n' ORDER BY e COLLATE "C") FROM pg_catalog.unnest(emails) AS e), 'UTF8')), 'hex');
+  INSERT INTO pg_temp.seed_errors
+  SELECT NULL, pg_catalog.format('after bootstrap: the database has %s team(s); it must have none', n)
+  FROM (SELECT count(*) AS n FROM public.teams) c WHERE n <> 0;
+  INSERT INTO pg_temp.seed_errors
+  SELECT NULL, pg_catalog.format('after bootstrap: the database has %s user(s); it must hold exactly the 2 bootstrapped admins', n)
+  FROM (SELECT count(*) AS n FROM public.users) c WHERE n <> 2;
+  INSERT INTO pg_temp.seed_errors
+  SELECT NULL, 'after bootstrap: every existing user must be an active admin without a team'
+  WHERE EXISTS (SELECT 1 FROM public.users WHERE role <> 'admin' OR NOT is_active OR team_id IS NOT NULL);
+  INSERT INTO pg_temp.seed_errors
+  SELECT NULL, 'after bootstrap: the bootstrapped admins differ from the file''s admin rows (email or name)'
+  WHERE EXISTS (SELECT u.email, u.name FROM public.users u
+                EXCEPT SELECT su.email, su.name FROM pg_temp.seed_users su WHERE su.role = 'admin')
+     OR EXISTS (SELECT su.email, su.name FROM pg_temp.seed_users su WHERE su.role = 'admin'
+                EXCEPT SELECT u.email, u.name FROM public.users u);
+  INSERT INTO pg_temp.seed_errors
+  SELECT NULL, 'after bootstrap: the bootstrapped admins are not the approved pair (approved_admins_sha256 differs)'
+  WHERE pg_temp.seed_admins_pin(ARRAY(SELECT email FROM public.users)) IS DISTINCT FROM :'approved_admins_sha256';
+  INSERT INTO pg_temp.seed_errors
+  SELECT NULL, 'after bootstrap: the file''s admin rows are not the approved pair (approved_admins_sha256 differs)'
+  WHERE pg_temp.seed_admins_pin(ARRAY(SELECT email FROM pg_temp.seed_users WHERE role = 'admin')) IS DISTINCT FROM :'approved_admins_sha256';
+\endif
+
 -- ---- 7. Report -------------------------------------------------------------------------------
 SELECT pg_catalog.format('SEED|ERROR|%s|%s', coalesce('row ' || line_no, 'file'), message)
 FROM pg_temp.seed_errors ORDER BY line_no NULLS FIRST, message;
@@ -312,7 +434,11 @@ SELECT (count(*) = 0) AS seed_valid, count(*) AS seed_error_count FROM pg_temp.s
 
 \if :seed_live
 \else
-  \echo 'SEED|DRY RUN|VALID|92 users (2 admins, 6 EDs, 84 members) in 6 teams; nothing was written'
+  \if :seed_after_bootstrap
+    \echo 'SEED|DRY RUN|VALID|after bootstrap: adds 90 users (6 EDs, 84 members) in 6 teams to the 2 bootstrapped admins, who are kept unchanged; nothing was written'
+  \else
+    \echo 'SEED|DRY RUN|VALID|92 users (2 admins, 6 EDs, 84 members) in 6 teams; nothing was written'
+  \endif
   ROLLBACK;
   \quit
 \endif
@@ -321,9 +447,12 @@ SELECT (count(*) = 0) AS seed_valid, count(*) AS seed_error_count FROM pg_temp.s
 -- id, is_active (true), created_at and google_sub (NULL) are left to their defaults: no Google
 -- identity is linked here; each person links on their own first sign-in.
 
--- a. Admins (no team).
+-- a. Admins (no team). After bootstrap they already exist and are left exactly as they are.
+\if :seed_after_bootstrap
+\else
 INSERT INTO public.users (name, email, role, team_id)
 SELECT name, email, 'admin'::public.user_role, NULL FROM pg_temp.seed_users WHERE role = 'admin' ORDER BY line_no;
+\endif
 
 -- b. EDs, without a team yet (the team row needs its ED to exist first: trg_validate_team_ed).
 INSERT INTO public.users (name, email, role, team_id)
@@ -392,8 +521,10 @@ BEGIN
                     WHERE u.team_id = t.id AND u.role = 'member' AND u.is_active) <> 14) THEN
     RAISE EXCEPTION 'SEED|POST-CHECK FAILED|a team does not have exactly 14 active members';
   END IF;
-  -- No Google identity is linked; every email has the strict form; everyone is active.
-  IF EXISTS (SELECT 1 FROM public.users WHERE google_sub IS NOT NULL) THEN
+  -- No Google identity is linked on a row this seed inserted (seed_existing is empty except after
+  -- bootstrap, whose admins may have signed in); every email has the strict form; everyone is active.
+  IF EXISTS (SELECT 1 FROM public.users u WHERE u.google_sub IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM pg_temp.seed_existing e WHERE e.id = u.id)) THEN
     RAISE EXCEPTION 'SEED|POST-CHECK FAILED|a Google identity is linked';
   END IF;
   IF EXISTS (SELECT 1 FROM public.users
@@ -403,9 +534,28 @@ BEGIN
 END
 $post$;
 
+\if :seed_after_bootstrap
+DO $post_boot$
+BEGIN
+  -- The two bootstrapped admins are exactly as they were: same ids, every column unchanged.
+  IF (SELECT count(*) FROM pg_temp.seed_existing) <> 2
+     OR (SELECT count(*) FROM pg_temp.seed_existing e JOIN public.users u ON u.id = e.id
+         WHERE pg_catalog.to_jsonb(u) = e.row_data AND u.role = 'admin') <> 2 THEN
+    RAISE EXCEPTION 'SEED|POST-CHECK FAILED|after bootstrap: the two admins were changed or replaced';
+  END IF;
+  -- Audit rows are not re-read (hrdb_seed cannot read audit_log); the enabled, firing audit
+  -- triggers required in step 1 write one per insert or the insert fails.
+END
+$post_boot$;
+\endif
+
 COMMIT;
 
-\echo 'SEED|COMMITTED|92 users (2 admins, 6 EDs, 84 members) in 6 teams'
+\if :seed_after_bootstrap
+  \echo 'SEED|COMMITTED|92 users (2 bootstrapped admins kept unchanged; 6 EDs and 84 members added) in 6 teams'
+\else
+  \echo 'SEED|COMMITTED|92 users (2 admins, 6 EDs, 84 members) in 6 teams'
+\endif
 -- Team names are printed only now, after they passed validation (no control or bidi characters).
 -- Error lines above name teams by their line in the team list instead.
 SELECT pg_catalog.format('SEED|TEAM|%s|ED: %s|members: %s', t.name,

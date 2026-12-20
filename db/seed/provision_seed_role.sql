@@ -40,6 +40,11 @@
 -- databases PUBLIC may connect to (on live: postgres, template1), TEMP where PUBLIC has it, and
 -- EXECUTE on functions PUBLIC may run (on live: pgcrypto's functions and three trigger functions,
 -- which cannot be called directly).
+-- After the production admin bootstrap (bootstrap_admins.psql), the role is needed once more for
+-- the full roster (run_seed.py --after-bootstrap), but users then holds the two admins. Only for
+-- that, pass -v after_bootstrap=yes: it then requires exactly the bootstrapped state (no teams;
+-- exactly 2 users, both active admins without a team) instead of an empty database. The seed script
+-- itself checks the rest (the approved pair, the file's admin rows). Default: no (unchanged).
 -- No password is set here: the owner sets it with scripts/db/set-hrdb-app-password.ps1
 -- -AppRole hrdb_seed (masked prompt, stored in the password file), never on a command line.
 
@@ -54,6 +59,10 @@
   \set confirm_sysid ''
 \endif
 -- Extra databases hrdb_seed may connect to through PUBLIC; anything else is refused.
+\if :{?after_bootstrap}
+\else
+  \set after_bootstrap no
+\endif
 \if :{?allowed_other_databases}
 \else
   \set allowed_other_databases 'postgres,template1'
@@ -72,6 +81,7 @@ SELECT (pg_catalog.inet_server_port() IS NOT NULL
 
 BEGIN;
 SELECT pg_catalog.set_config('hrdb_seed.allowed_dbs', :'allowed_other_databases', true) IS NOT NULL AS allowed_recorded \gset
+SELECT pg_catalog.set_config('hrdb_seed.after_bootstrap', :'after_bootstrap', true) IS NOT NULL AS after_bootstrap_recorded \gset
 
 DO $create$
 BEGIN
@@ -81,7 +91,14 @@ BEGIN
   IF EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'hrdb_seed') THEN
     RAISE EXCEPTION 'SEEDROLE|REFUSED|role hrdb_seed already exists; remove it first (db/seed/remove_seed_role.sql)';
   END IF;
-  IF (SELECT count(*) FROM public.users) > 0 OR (SELECT count(*) FROM public.teams) > 0 THEN
+  IF pg_catalog.current_setting('hrdb_seed.after_bootstrap') NOT IN ('yes', 'no') THEN
+    RAISE EXCEPTION 'SEEDROLE|REFUSED|after_bootstrap must be exactly yes or no';
+  ELSIF pg_catalog.current_setting('hrdb_seed.after_bootstrap') = 'yes' THEN
+    IF (SELECT count(*) FROM public.teams) <> 0 OR (SELECT count(*) FROM public.users) <> 2
+       OR (SELECT count(*) FROM public.users WHERE role = 'admin' AND is_active AND team_id IS NULL) <> 2 THEN
+      RAISE EXCEPTION 'SEEDROLE|REFUSED|after_bootstrap=yes needs exactly the bootstrapped state: no teams and exactly 2 users, both active admins without a team';
+    END IF;
+  ELSIF (SELECT count(*) FROM public.users) > 0 OR (SELECT count(*) FROM public.teams) > 0 THEN
     RAISE EXCEPTION 'SEEDROLE|REFUSED|users or teams already has rows; the initial seed is not applicable';
   END IF;
   EXECUTE pg_catalog.format(

@@ -21,6 +21,12 @@ What it does, in order (design: db/seed/README.md):
   4. Copies exactly the checked bytes into a new private temporary folder, runs psql as hrdb_seed
      (-X -w: no psqlrc, password only from the password file; PGPASSWORD is removed from psql's
      environment) on those copies, then deletes the folder, whatever happened.
+After bootstrap (2026-12-20): when db/seed/run_bootstrap_admins.py has already added the two approved
+admins, add --after-bootstrap --approved-admins-sha256 <pin> to dry-run and live. The file is still the
+full 92-user roster; the database script then requires exactly the two bootstrapped admins (equal to
+the file's admin rows and to the approved pair), keeps them unchanged and adds the EDs, teams and
+members. Without --after-bootstrap nothing changes (an empty database is required), and
+--approved-admins-sha256 alone is refused.
 Exit status: 0 success; 2 refused before psql ran; otherwise psql's own status.
 """
 from __future__ import annotations
@@ -38,6 +44,10 @@ from pathlib import Path
 MAX_BYTES = 1024 * 1024
 MAX_RECORDS = 1000
 HEADER = {"email", "name", "role", "team"}
+# --host and --dbname must be plain names: no connection string (host=..., postgresql://...), no
+# host list, no service. The database script still confirms the server it actually reached.
+HOST_NAME = re.compile(r"[A-Za-z0-9.:-]{1,253}")
+DB_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,62}")
 SCRIPT = Path(__file__).resolve().with_name("seed_initial_users.psql")
 DEFAULT_PSQL = Path("C:/Program Files/PostgreSQL/19/bin/psql.exe")
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
@@ -183,7 +193,9 @@ def sha256(data: bytes) -> str:
 
 def psql_env() -> dict[str, str]:
     env = dict(os.environ)
-    for var in ("PGPASSWORD", "PGOPTIONS", "PGUSER", "PGDATABASE", "PGHOST", "PGPORT", "PGSERVICE", "PSQLRC"):
+    # PGHOSTADDR would override -h; PGSERVICEFILE and PGSYSCONFDIR choose connection-service files.
+    for var in ("PGPASSWORD", "PGOPTIONS", "PGUSER", "PGDATABASE", "PGHOST", "PGPORT", "PGSERVICE", "PSQLRC",
+                "PGHOSTADDR", "PGSERVICEFILE", "PGSYSCONFDIR"):
         env.pop(var, None)
     return env
 
@@ -201,6 +213,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--confirm-sysid", default="")
     ap.add_argument("--users-sha256", default="")
     ap.add_argument("--teams-sha256", default="")
+    ap.add_argument("--after-bootstrap", action="store_true")
+    ap.add_argument("--approved-admins-sha256", default="")
     a = ap.parse_args(argv)
 
     users, teams = read_input(a.users), read_input(a.teams)
@@ -222,7 +236,19 @@ def main(argv: list[str] | None = None) -> int:
     if not 1 <= a.port <= 65535:
         print("RUNNER|REFUSED|--port must be 1-65535")
         return 2
+    if not HOST_NAME.fullmatch(a.host) or not DB_NAME.fullmatch(a.dbname):
+        print("RUNNER|REFUSED|--host and --dbname must be a plain host name or address and a plain database name (no connection string)")
+        return 2
     extra: list[str] = []
+    pin = a.approved_admins_sha256.strip().lower()
+    if a.after_bootstrap:
+        if not HEX64.match(pin):
+            print("RUNNER|REFUSED|--after-bootstrap needs --approved-admins-sha256 from the written approval of the two admins")
+            return 2
+        extra = ["-v", "after_bootstrap=yes", "-v", f"approved_admins_sha256={pin}"]
+    elif pin:
+        print("RUNNER|REFUSED|--approved-admins-sha256 is only used with --after-bootstrap")
+        return 2
     if a.mode == "live":
         want_u, want_t = a.users_sha256.strip().lower(), a.teams_sha256.strip().lower()
         if not HEX64.match(want_u) or not HEX64.match(want_t):
@@ -234,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
         if not a.confirm_target or not a.confirm_sysid.isdigit():
             print("RUNNER|REFUSED|a live run needs --confirm-target <database>@<port> and --confirm-sysid <system identifier>")
             return 2
-        extra = ["-v", "dry_run=false", "-v", f"confirm_target={a.confirm_target}", "-v", f"confirm_sysid={a.confirm_sysid}"]
+        extra += ["-v", "dry_run=false", "-v", f"confirm_target={a.confirm_target}", "-v", f"confirm_sysid={a.confirm_sysid}"]
 
     workdir = Path(tempfile.mkdtemp(prefix="hrdb-seed-"))
     try:
