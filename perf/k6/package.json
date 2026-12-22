@@ -1,0 +1,6 @@
+{
+  "name": "hrdb-k6-perf",
+  "private": true,
+  "type": "module",
+  "description": "HRDB k6 performance suite helpers (Node tools share lib/synthetic.js with the k6 scripts). No dependencies."
+}

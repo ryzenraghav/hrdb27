@@ -85,3 +85,7 @@ service-account*.json
 Thumbs.db
 .claude/settings.local.json
 .claude/launch.json
+
+# k6 performance suite: generated results stay local (perf/k6/README.md). Sessions and passwords
+# live in HRDB_PERF_ROOT, outside the repository and OneDrive.
+perf/k6/results/

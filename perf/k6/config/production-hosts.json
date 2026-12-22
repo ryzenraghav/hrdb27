@@ -1,0 +1,11 @@
+{
+  "_comment": "Hosts that are, or may become, HRDB production. Every k6 script except scenarios/prod-smoke.js refuses to start against them, whatever TARGET says. Add the final domain here before it goes live. Matching is case-insensitive; an entry starting with '.' matches that domain and every subdomain.",
+  "hosts": [
+    "hrdb-pilot.indiasouthcentral.cloudapp.azure.com",
+    "172.198.131.123",
+    "hrdb.example.org",
+    ".svce.ac.in"
+  ],
+  "_ports_comment": "Loopback ports refused for every target: 3000 is the production backend port, so 127.0.0.1:3000 may be an SSH tunnel to production; 5432/5433 are PostgreSQL.",
+  "refusedLoopbackPorts": [3000, 5432, 5433]
+}
