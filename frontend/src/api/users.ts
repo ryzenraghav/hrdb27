@@ -3,7 +3,7 @@
 // an admin everyone. Only admins create or change users.
 // Not offered by the backend: deleting users (deactivate with isActive: false instead).
 import { http } from './http.ts'
-import type { Paginated, User, UserCreateInput, UserListQuery, UserPatch } from '../lib/types'
+import type { CsvFile, MemberImportPreview, MemberImportResult, Paginated, User, UserCreateInput, UserListQuery, UserPatch } from '../lib/types'
 
 const path = (id: string) => `/api/users/${encodeURIComponent(id)}`
 
@@ -53,4 +53,29 @@ export function updateUser(id: string, patch: UserPatch): Promise<User> {
  */
 export function replaceAdmin(outgoingAdminId: string, replacementUserId: string): Promise<{ outgoing: User; replacement: User }> {
   return http.post<{ outgoing: User; replacement: User }>('/api/admin-replacements', { outgoingAdminId, replacementUserId })
+}
+
+// Bulk member import (admin) — backend/src/modules/users/memberImport.service.ts.
+
+/** GET /api/users/import/template — the header row (name, email). */
+export function getMemberImportTemplate(signal?: AbortSignal): Promise<CsvFile> {
+  return http.get<CsvFile>('/api/users/import/template', { signal })
+}
+
+export interface MemberImportFile {
+  csv: string
+  fileName: string
+}
+
+/** POST /api/users/import/preview — checks every row for one team; nothing is saved. Rate-limited (429). */
+export function previewMemberImport(teamId: string, file: MemberImportFile): Promise<MemberImportPreview> {
+  return http.post<MemberImportPreview>('/api/users/import/preview', { teamId, csv: file.csv, fileName: file.fileName })
+}
+
+/**
+ * POST /api/users/import — adds every row as a member of the team, or nobody. `token` is the preview's.
+ * Errors: 409 import_changed / import_has_errors / email_taken / team_full (nobody was added: preview again).
+ */
+export function commitMemberImport(teamId: string, file: MemberImportFile, token: string): Promise<MemberImportResult> {
+  return http.post<MemberImportResult>('/api/users/import', { teamId, csv: file.csv, fileName: file.fileName, token })
 }

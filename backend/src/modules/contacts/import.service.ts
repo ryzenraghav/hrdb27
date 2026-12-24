@@ -84,7 +84,7 @@ export function importTemplate(): string {
 
 // --- Bodies and responses -------------------------------------------------------------------------
 
-const FILE_NAME = z.string().trim().min(1).max(255)
+export const FILE_NAME = z.string().trim().min(1).max(255)
   .transform((n) => n.split(/[\\/]/).pop()!.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 255) || 'import.csv');
 
 export const ImportPreviewBody = z.strictObject({

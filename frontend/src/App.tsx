@@ -18,6 +18,7 @@ import TeamContacts from './pages/ed/TeamContacts'
 import AdminDashboard from './pages/admin/Dashboard'
 import AllContacts from './pages/admin/AllContacts'
 import UsersPage from './pages/admin/Users'
+import ImportMembersPage from './pages/admin/ImportMembers'
 import TeamsPage from './pages/admin/Teams'
 import PitchEditor from './pages/admin/PitchEditor'
 import DeletedContacts from './pages/admin/DeletedContacts'
@@ -105,6 +106,7 @@ export default function App() {
             <Route path="/admin" element={<RequireRole roles={['admin']}><AdminDashboard /></RequireRole>} />
             <Route path="/admin/contacts" element={<RequireRole roles={['admin']}><AllContacts /></RequireRole>} />
             <Route path="/admin/users" element={<RequireRole roles={['admin']}><UsersPage /></RequireRole>} />
+            <Route path="/admin/users/import" element={<RequireRole roles={['admin']}><ImportMembersPage /></RequireRole>} />
             <Route path="/admin/teams" element={<RequireRole roles={['admin']}><TeamsPage /></RequireRole>} />
             <Route path="/admin/pitch" element={<RequireRole roles={['admin']}><PitchEditor /></RequireRole>} />
             <Route path="/admin/deleted" element={<RequireRole roles={['admin']}><DeletedContacts /></RequireRole>} />

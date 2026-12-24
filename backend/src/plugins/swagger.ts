@@ -93,6 +93,18 @@ export const ROUTE_ERRORS: Readonly<Record<string, Readonly<Record<number, strin
     409: '`email_taken`, `ed_team_inconsistent` (C4), `team_full` (14 active members), `admin_replacement_required` (Q-18: admins are appointed only by replacement)',
     422: 'a database value rule',
   },
+  'GET /api/users/import/template': { 403: '`forbidden` (admins only)' },
+  'POST /api/users/import/preview': {
+    403: '`forbidden` (admins only)',
+    422: '`invalid_team`, `malformed_csv`, `too_many_rows` (5,000), `too_many_columns`, `field_too_long`, `empty_file`, `no_rows`, `duplicate_column`, `missing_columns`, `invalid_encoding`',
+    429: '`rate_limited` (Q-27)',
+  },
+  'POST /api/users/import': {
+    403: '`forbidden` (admins only)',
+    409: '`import_changed` (the file or team changed since the preview), `import_has_errors` (a row or the file has an error now), or `email_taken` / `team_full` (the database refused, e.g. another admin was faster). Nobody was added',
+    422: 'as for the preview',
+    429: '`rate_limited` (Q-27)',
+  },
   'PATCH /api/users/:id': {
     403: '`forbidden` (admins only), `cannot_demote_self`',
     409: '`email_taken`, `email_change_linked_account` (C9), `ed_locked`, `ed_team_inconsistent` (C4), `team_full`, `admin_replacement_required` (Q-18: an admin cannot be demoted, deactivated, promoted or reactivated on their own), `owner_has_contacts` (Q-15: a user who owns contacts, deleted ones included, is deactivated only by a handover with `deactivateFrom`), `admin_invariant` (the database refused: exactly two active admins)',

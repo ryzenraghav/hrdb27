@@ -527,6 +527,47 @@ export interface ImportResult {
   rows: ImportRowOutcome[]
 }
 
+/** memberImport.service.ts. Any error blocks the whole file; a warning does not. */
+export interface MemberImportIssue {
+  field: 'name' | 'email' | 'team' | 'role' | null
+  code: string
+  message: string
+}
+
+export interface MemberImportRow {
+  /** The line in the file (the header is line 1). */
+  row: number
+  name: string | null
+  email: string | null
+  errors: MemberImportIssue[]
+  warnings: MemberImportIssue[]
+}
+
+export interface MemberImportTeam {
+  id: string
+  name: string
+  activeMembers: number
+  capacity: number
+}
+
+/** MemberImportPreviewResponse. Nothing is saved by a preview. */
+export interface MemberImportPreview {
+  team: MemberImportTeam
+  columns: { mapped: { column: string; header: string }[]; ignored: string[] }
+  totals: { rows: number; ready: number; withErrors: number; withWarnings: number }
+  fileErrors: { code: string; message: string }[]
+  rows: MemberImportRow[]
+  canImport: boolean
+  token: string
+}
+
+/** MemberImportCommitResponse. `team` is the team after the import. */
+export interface MemberImportResult {
+  team: MemberImportTeam
+  added: number
+  members: { id: string; name: string; email: string }[]
+}
+
 /** audit.service.ts AuditEventResponse (admin). */
 export interface AuditEvent {
   id: string

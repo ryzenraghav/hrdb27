@@ -28,7 +28,8 @@ import { assertEdTeamConsistency } from '../teams/teams.service.js';
  */
 
 const ROLE = z.enum(['member', 'ed', 'admin']);
-const EMAIL = z
+/** An @svce.ac.in address, trimmed and lower-cased. Shared with the member import. */
+export const EMAIL = z
   .string()
   .trim()
   .toLowerCase()

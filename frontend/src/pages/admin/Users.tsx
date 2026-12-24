@@ -1,5 +1,6 @@
 import { useMemo, useRef, useState, type FormEvent } from 'react'
-import { ArrowRightLeft, Lock, Plus, Search, UserCog } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import { ArrowRightLeft, FileUp, Lock, Plus, Search, UserCog } from 'lucide-react'
 import { isApiError } from '../../api/http'
 import { handoverDoneMessage, isOwnerHasContacts } from '../../lib/handover'
 import { listTeams } from '../../api/teams'
@@ -38,6 +39,7 @@ const EMPTY_FORM = { email: '', name: '', role: 'member' as Role, teamId: '' }
  */
 export default function UsersPage() {
   const me = useCurrentUser()
+  const navigate = useNavigate()
   const toast = useToast()
   const users = useAsync((signal) => listAllUsers({}, signal), [])
   const teams = useAsync((signal) => listTeams(signal).then((r) => r.items), [])
@@ -163,9 +165,14 @@ export default function UsersPage() {
         title="Users"
         subtitle="Only people on this list can sign in. Deactivating someone ends their sessions at once."
         actions={
-          <Button icon={<Plus className="size-4" />} onClick={() => (setForm(EMPTY_FORM), setErrors({}), setAdding(true))}>
-            Add user
-          </Button>
+          <>
+            <Button variant="secondary" icon={<FileUp className="size-4" />} onClick={() => navigate('/admin/users/import')}>
+              Import members
+            </Button>
+            <Button icon={<Plus className="size-4" />} onClick={() => (setForm(EMPTY_FORM), setErrors({}), setAdding(true))}>
+              Add user
+            </Button>
+          </>
         }
       />
 

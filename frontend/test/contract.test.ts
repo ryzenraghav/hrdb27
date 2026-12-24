@@ -156,6 +156,7 @@ describe('routes the API modules call exist in the backend', () => {
     'POST /api/contacts/transfers/preview', 'POST /api/contacts/transfers', 'POST /api/contacts/export',
     'GET /api/contacts/import/template', 'POST /api/contacts/import/preview', 'POST /api/contacts/import',
     'GET /api/audit-log',
+    'GET /api/users/import/template', 'POST /api/users/import/preview', 'POST /api/users/import',
     'GET /api/users', 'GET /api/users/:id', 'POST /api/users', 'PATCH /api/users/:id', 'POST /api/admin-replacements',
     'GET /api/teams', 'GET /api/teams/:id', 'POST /api/teams', 'PATCH /api/teams/:id',
     'GET /api/hr-pitch', 'POST /api/hr-pitch', 'PATCH /api/hr-pitch/:id', 'DELETE /api/hr-pitch/:id',

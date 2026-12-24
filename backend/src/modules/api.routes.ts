@@ -1,6 +1,7 @@
 import type { FastifyPluginAsync } from 'fastify';
 import type { ZodTypeProvider } from 'fastify-type-provider-zod';
 import { z } from 'zod';
+import { assertCan } from '../authz/policy.js';
 import {
   ContactCreateBody,
   ContactListQuery,
@@ -20,6 +21,7 @@ import * as dashboard from './dashboard/dashboard.service.js';
 import * as pitch from './pitch/pitch.service.js';
 import * as teams from './teams/teams.service.js';
 import * as uploads from './uploads/uploads.service.js';
+import * as memberImport from './users/memberImport.service.js';
 import * as users from './users/users.service.js';
 
 /**
@@ -115,6 +117,23 @@ export const apiRoutes: FastifyPluginAsync = async (root) => {
   // google_sub, session or credential field, so none can be sent.
   app.get('/users', { ...auth, schema: { summary: "List users", description: "Member: themselves; ED: their team (inactive members included); admin: everyone. Filters only narrow. Fixed order: role (member, ED, admin), name, email, id.", tags: ['users'], querystring: users.UserListQuery, response: { 200: users.UserListResponse } } }, (req) =>
     req.withActor((tx, actor) => users.listUsers(tx, actor, req.query), READ));
+
+  // --- bulk member import (admin; static paths before /users/:id) ---------------------------------
+  app.get('/users/import/template', { ...auth, schema: { summary: "The member import template (admin)", description: "The CSV header row: `name,email`. Common aliases are also accepted, and an optional `team` column.", tags: ['users'], response: { 200: CsvFileResponse } } }, (req) =>
+    req.withActor(async (_tx, actor) => {
+      assertCan(actor, 'user.manage');
+      return { fileName: 'hrdb-members-template.csv', csv: memberImport.memberImportTemplate(), rowCount: 0 };
+    }, READ));
+
+  app.post('/users/import/preview', { ...auth, bodyLimit: IMPORT_BODY_LIMIT, schema: { summary: "Preview a member import (admin)", description: "Reads the file (at most 5,000 rows) and checks every row for one team: name, @svce.ac.in email, emails repeated in the file, people already in HRDB, an optional `team` column that must name the chosen team, and the team's free places (14 active members at most). Every error names its line and column. Runs in a read-only transaction. `canImport` is true only when nothing has an error. Rate-limited together with the contact import.", tags: ['users'], body: memberImport.MemberImportPreviewBody, response: { 200: memberImport.MemberImportPreviewResponse } } }, async (req) => {
+    await importer.takeImportAllowance((fn) => req.withUserTransaction(fn), req.auth?.userId ?? '');
+    return req.withActor((tx, actor) => memberImport.previewMemberImport(tx, actor, req.body), READ);
+  });
+
+  app.post('/users/import', { ...auth, bodyLimit: IMPORT_BODY_LIMIT, schema: { summary: "Commit a member import (admin)", description: "All or nothing: adds every row as an active member of the chosen team, or nobody. Send the preview's `token`; everything is checked again, and any error refuses the whole file (409 `import_has_errors`). Only ever creates members: it never creates an ED or an admin and never changes an existing user or team. Each member gets their own audit event. Sending the same file again adds nobody, because the emails are then already in HRDB.", tags: ['users'], body: memberImport.MemberImportCommitBody, response: { 200: memberImport.MemberImportCommitResponse } } }, async (req) => {
+    await importer.takeImportAllowance((fn) => req.withUserTransaction(fn), req.auth?.userId ?? '');
+    return req.withActor((tx, actor) => memberImport.commitMemberImport(tx, actor, req.body));
+  });
 
   app.get('/users/:id', { ...auth, schema: { summary: "Get a user", description: "404 if it does not exist or the caller may not see it. Never includes the Google subject or any session data.", tags: ['users'], params: IdParams, response: { 200: users.UserResponse } } }, (req) =>
     req.withActor((tx, actor) => users.getUser(tx, actor, req.params.id), READ));

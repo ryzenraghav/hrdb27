@@ -90,7 +90,8 @@ describe('OpenAPI document: route coverage', () => {
     expect(documented).toEqual(registered);
     // 28 + POST /api/admin-replacements (Q-18, 2026-12-12) + 10 Stage 4 routes (deleted list, delete,
     // restore, transfer preview and commit, export, import template, preview and commit, audit log).
-    expect(documented).toHaveLength(39);
+    // 39 + 3 member import routes (template, preview, commit).
+    expect(documented).toHaveLength(42);
   });
 
   it('every registered route outside the docs UI is accounted for (nothing hidden)', () => {
@@ -211,6 +212,8 @@ describe('OpenAPI document: responses', () => {
     expect(byKey['POST /api/contacts/{id}/reassign']).toEqual(expect.arrayContaining(['403', '422']));
     expect(byKey['POST /api/users']).toEqual(expect.arrayContaining(['403', '409']));
     expect(byKey['PATCH /api/users/{id}']).toEqual(expect.arrayContaining(['403', '409']));
+    expect(byKey['POST /api/users/import/preview']).toEqual(expect.arrayContaining(['403', '422', '429']));
+    expect(byKey['POST /api/users/import']).toEqual(expect.arrayContaining(['403', '409', '422', '429']));
     expect(byKey['POST /api/teams']).toEqual(expect.arrayContaining(['403', '409', '422']));
     expect(byKey['POST /api/hr-pitch']).toEqual(expect.arrayContaining(['403', '409']));
     expect(byKey['POST /api/uploads']).toEqual(expect.arrayContaining(['403', '422']));
